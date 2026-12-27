@@ -1,0 +1,16 @@
+[package]
+name = "javenv-core"
+description = "Version, requirement and platform types used by jv"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2.0.24"
+
+[dev-dependencies]
+proptest = "1.12.0"
