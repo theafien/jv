@@ -6,7 +6,7 @@ use roxmltree::Document;
 
 use crate::{Artifact, Checksum, Client, Error};
 
-pub const DEFAULT_URL: &str = "https://repo.maven.apache.org/maven2";
+pub const URL: &str = "https://repo.maven.apache.org/maven2";
 
 /// Where a distribution is published.
 #[derive(Debug)]
@@ -30,6 +30,23 @@ pub const GROOVY: Distribution = Distribution {
     suffix: ".zip",
 };
 
+impl Distribution {
+    fn url(&self, group: &str, version: &str) -> String {
+        let Self {
+            artifact, suffix, ..
+        } = self;
+        format!("{URL}/{group}/{artifact}/{version}/{artifact}-{version}{suffix}")
+    }
+
+    /// Whether `url` is where `version` is published.
+    pub fn is_official(&self, version: &ToolVersion, url: &str) -> bool {
+        let version = version.to_string();
+        self.groups
+            .iter()
+            .any(|group| self.url(group, &version) == url)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Release {
     pub version: ToolVersion,
@@ -40,14 +57,10 @@ pub struct Release {
 /// Every published version, including pre-releases.
 ///
 /// The `release` in the metadata is ignored: it can be a release candidate.
-pub async fn releases(
-    client: &Client,
-    url: &str,
-    distribution: &Distribution,
-) -> Result<Vec<Release>, Error> {
+pub async fn releases(client: &Client, distribution: &Distribution) -> Result<Vec<Release>, Error> {
     let artifact = distribution.artifact;
     let lists = distribution.groups.iter().map(async |group| {
-        let base = format!("{}/{group}/{artifact}", url.trim_end_matches('/'));
+        let base = format!("{URL}/{group}/{artifact}");
         let url = format!("{base}/maven-metadata.xml");
         let versions = client.metadata(&url, versions).await?;
         let versions = versions.ok_or_else(|| Error::Response {
@@ -55,9 +68,8 @@ pub async fn releases(
             reason: "the list of versions is missing".into(),
         })?;
         Ok(versions.into_iter().filter_map(move |version| {
-            let suffix = distribution.suffix;
             Some(Release {
-                url: format!("{base}/{version}/{artifact}-{version}{suffix}"),
+                url: distribution.url(group, &version),
                 version: version.parse().ok()?,
             })
         }))

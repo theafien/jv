@@ -3,16 +3,49 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error as _},
+};
 
 use crate::{JavaVersion, Tool, ToolVersion, Version, VersionReq};
 
-/// The contents of `jv.toml`, or of the user's `config.toml`.
+/// The contents of `jv.toml`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub java: Java,
     pub tools: Tools,
+}
+
+/// The contents of the user's `config.toml`. Only here can addresses be changed: a
+/// project that could do so would decide where programs come from.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UserConfig {
+    pub java: Java,
+    pub tools: Tools,
+    pub mirrors: Mirrors,
+    pub network: Network,
+}
+
+/// Addresses to use instead of the official ones.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mirrors {
+    pub adoptium: Option<String>,
+    pub github: Option<String>,
+    pub maven: Option<String>,
+    pub gradle: Option<String>,
+    pub android: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    pub proxy: Option<String>,
+    /// A PEM file with certificates to trust besides those of the system.
+    pub certificates: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -52,18 +85,16 @@ pub enum ConfigError {
     Invalid { path: PathBuf, reason: String },
 }
 
-impl Config {
-    /// Reads `path`, or returns `None` if there is no such file.
-    pub fn read(path: &Path) -> Result<Option<Self>, ConfigError> {
-        let Some(text) = read(path)? else {
-            return Ok(None);
-        };
-        let config = toml_edit::de::from_str(&text).map_err(|error| ConfigError::Invalid {
-            path: path.to_owned(),
-            reason: error.to_string().trim_end().to_owned(),
-        })?;
-        Ok(Some(config))
-    }
+/// Reads a [`Config`] or a [`UserConfig`], or returns `None` if there is no file.
+pub fn read_config<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, ConfigError> {
+    let Some(text) = read(path)? else {
+        return Ok(None);
+    };
+    let config = toml_edit::de::from_str(&text).map_err(|error| ConfigError::Invalid {
+        path: path.to_owned(),
+        reason: error.to_string().trim_end().to_owned(),
+    })?;
+    Ok(Some(config))
 }
 
 /// The text of a file, or `None` if it does not exist.
@@ -100,4 +131,24 @@ fn vendor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
         return Ok(());
     }
     Err(D::Error::custom("only \"temurin\" is supported for now"))
+}
+
+impl Runtime {
+    pub fn get(&self, tool: Tool) -> Option<&VersionReq<JavaVersion>> {
+        match tool {
+            Tool::Maven => self.maven.as_ref(),
+            Tool::Gradle => self.gradle.as_ref(),
+            Tool::Groovy => self.groovy.as_ref(),
+            Tool::Jdk | Tool::Jre => None,
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self, tool: Tool) -> Option<&mut VersionReq<JavaVersion>> {
+        match tool {
+            Tool::Maven => self.maven.as_mut(),
+            Tool::Gradle => self.gradle.as_mut(),
+            Tool::Groovy => self.groovy.as_mut(),
+            Tool::Jdk | Tool::Jre => None,
+        }
+    }
 }

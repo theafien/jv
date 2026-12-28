@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{Artifact, Checksum, Client, Error};
 
-pub const DEFAULT_URL: &str = "https://services.gradle.org";
+pub const URL: &str = "https://services.gradle.org";
 
 #[derive(Debug, Clone)]
 pub struct Release {
@@ -26,8 +26,8 @@ struct ApiRelease {
 }
 
 /// Every release and pre-release, without nightlies or withdrawn versions.
-pub async fn releases(client: &Client, url: &str) -> Result<Vec<Release>, Error> {
-    let url = format!("{}/versions/all", url.trim_end_matches('/'));
+pub async fn releases(client: &Client) -> Result<Vec<Release>, Error> {
+    let url = format!("{URL}/versions/all");
     let found: Vec<ApiRelease> = client.json(&url).await?.ok_or_else(|| Error::Response {
         url,
         reason: "the list of versions is missing".into(),
@@ -47,4 +47,15 @@ pub async fn releases(client: &Client, url: &str) -> Result<Vec<Release>, Error>
             })
         })
         .collect())
+}
+
+/// Whether `url` is where Gradle publishes `version`.
+pub fn is_official(version: &ToolVersion, url: &str) -> bool {
+    let name = format!("gradle-{version}-bin.zip");
+    [
+        format!("{URL}/distributions/{name}"),
+        format!("{URL}/distributions-snapshots/{name}"),
+    ]
+    .iter()
+    .any(|official| official == url)
 }

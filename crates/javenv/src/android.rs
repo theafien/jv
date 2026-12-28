@@ -1,13 +1,12 @@
 use std::{
     collections::BTreeMap,
-    env,
     io::{self, IsTerminal, Write},
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use javenv_env::{AndroidSdk, InstalledPackage};
-use javenv_fetch::android::{DEFAULT_URL, Index, License, Package, Revision};
+use javenv_fetch::android::{Index, License, Package, Revision};
 use serde_json::json;
 
 use crate::{Session, warn_if_stale};
@@ -75,8 +74,7 @@ pub async fn run(session: &Session, command: AndroidCommand) -> Result<()> {
 }
 
 async fn index(session: &Session) -> Result<Index> {
-    let url = env::var("JV_ANDROID_URL").unwrap_or_else(|_| DEFAULT_URL.to_owned());
-    let index = Index::fetch(&session.client, &url, session.platform).await?;
+    let index = Index::fetch(&session.client, session.platform).await?;
     warn_if_stale(session);
     Ok(index)
 }

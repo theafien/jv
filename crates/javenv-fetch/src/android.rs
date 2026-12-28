@@ -8,7 +8,7 @@ use sha1::{Digest, Sha1};
 
 use crate::{Artifact, Checksum, Client, Error};
 
-pub const DEFAULT_URL: &str = "https://dl.google.com/android/repository";
+pub const URL: &str = "https://dl.google.com/android/repository";
 const INDEX: &str = "repository2-3.xml";
 
 /// A package revision, such as `36.0.0` or `37.0.0 rc1`.
@@ -117,13 +117,12 @@ pub struct Index {
 }
 
 impl Index {
-    pub async fn fetch(client: &Client, url: &str, platform: Platform) -> Result<Self, Error> {
-        let base = url.trim_end_matches('/');
-        let url = format!("{base}/{INDEX}");
+    pub async fn fetch(client: &Client, platform: Platform) -> Result<Self, Error> {
+        let url = format!("{URL}/{INDEX}");
         let index = client
             .metadata(&url, |body| {
                 let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
-                Self::parse(text, base, platform)
+                Self::parse(text, URL, platform)
             })
             .await?;
         index.ok_or_else(|| Error::Response {

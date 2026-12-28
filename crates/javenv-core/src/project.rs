@@ -5,7 +5,8 @@ use std::{
 
 use crate::{
     Config, ConfigError, JavaVersion, ParseError, Tool, ToolVersion, Version, VersionReq,
-    config::{Runtime, read},
+    config::{Runtime, UserConfig, read, read_config},
+    lock::{Lock, Request},
 };
 
 /// Where a version was chosen.
@@ -56,6 +57,8 @@ pub struct Project {
     gradle: Option<Choice<ToolVersion>>,
     groovy: Option<Choice<ToolVersion>>,
     runtime: Runtime,
+    user_runtime: Runtime,
+    user_config: PathBuf,
     /// Things that the user should know about.
     pub warnings: Vec<String>,
 }
@@ -75,10 +78,10 @@ impl Project {
         let mut warnings = Vec::new();
         let file = nearest(dir, Self::FILE);
         let config = match &file {
-            Some(path) => Config::read(path)?.unwrap_or_default(),
+            Some(path) => read_config(path)?.unwrap_or_default(),
             None => Config::default(),
         };
-        let user = Config::read(user_config)?.unwrap_or_default();
+        let user: UserConfig = read_config(user_config)?.unwrap_or_default();
         let others = Others::find(dir, &mut warnings)?;
         let wrappers = [
             wrapper(
@@ -155,11 +158,9 @@ impl Project {
             maven,
             gradle,
             groovy,
-            runtime: Runtime {
-                maven: config.tools.runtime.maven.or(user.tools.runtime.maven),
-                gradle: config.tools.runtime.gradle.or(user.tools.runtime.gradle),
-                groovy: config.tools.runtime.groovy.or(user.tools.runtime.groovy),
-            },
+            runtime: config.tools.runtime,
+            user_runtime: user.tools.runtime,
+            user_config: user_config.to_owned(),
             warnings,
         })
     }
@@ -176,11 +177,62 @@ impl Project {
 
     /// The Java that must run `tool`, if not the one of the project.
     pub fn runtime(&self, tool: Tool) -> Option<&VersionReq<JavaVersion>> {
+        self.runtime
+            .get(tool)
+            .or_else(|| self.user_runtime.get(tool))
+    }
+
+    /// Whether everyone who works on the project makes this choice.
+    pub fn is_shared(&self, origin: &Origin) -> bool {
+        matches!(origin, Origin::File(path) if *path != self.user_config)
+    }
+
+    /// What `jv.lock` has to contain.
+    pub fn lockable(&self) -> Vec<Request> {
+        let java = self.java.as_ref().filter(|c| self.is_shared(&c.origin));
+        let mut requests = Vec::new();
+        requests.extend(java.map(|c| Request::Java(self.java_kind, c.req.clone())));
+        for tool in [Tool::Maven, Tool::Gradle, Tool::Groovy] {
+            let choice = self.tool(tool).filter(|c| self.is_shared(&c.origin));
+            requests.extend(choice.map(|c| Request::Tool(tool, c.req.clone())));
+            let runtime = self.runtime.get(tool);
+            requests.extend(runtime.map(|req| Request::Java(Tool::Jdk, req.clone())));
+        }
+        requests.sort_by_key(|r| (r.tool().id(), r.text()));
+        requests.dedup_by_key(|r| (r.tool().id(), r.text()));
+        requests
+    }
+
+    /// Uses the exact versions in `lock` for the choices that it covers.
+    pub fn apply(&mut self, lock: &Lock) {
+        if let Some(choice) = self.java.as_ref().filter(|c| self.is_shared(&c.origin))
+            && let Some(version) = lock.version(self.java_kind, &choice.req)
+        {
+            let req = VersionReq::exact(version);
+            let origin = choice.origin.clone();
+            self.java = Some(Choice { req, origin });
+        }
+        for tool in [Tool::Maven, Tool::Gradle, Tool::Groovy] {
+            if let Some(choice) = self.tool(tool).filter(|c| self.is_shared(&c.origin))
+                && let Some(version) = lock.version(tool, &choice.req)
+            {
+                let req = VersionReq::exact(version);
+                let origin = choice.origin.clone();
+                *self.tool_mut(tool) = Some(Choice { req, origin });
+            }
+            if let Some(req) = self.runtime.get_mut(tool)
+                && let Some(version) = lock.version(Tool::Jdk, req)
+            {
+                *req = VersionReq::exact(version);
+            }
+        }
+    }
+
+    fn tool_mut(&mut self, tool: Tool) -> &mut Option<Choice<ToolVersion>> {
         match tool {
-            Tool::Maven => self.runtime.maven.as_ref(),
-            Tool::Gradle => self.runtime.gradle.as_ref(),
-            Tool::Groovy => self.runtime.groovy.as_ref(),
-            Tool::Jdk | Tool::Jre => None,
+            Tool::Gradle => &mut self.gradle,
+            Tool::Groovy => &mut self.groovy,
+            _ => &mut self.maven,
         }
     }
 }

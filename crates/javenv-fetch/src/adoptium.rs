@@ -1,13 +1,13 @@
 //! Eclipse Temurin builds, from the Adoptium API.
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use javenv_core::{Arch, JavaVersion, Libc, Os, Platform, Tool};
+use javenv_core::{Arch, JavaVersion, Libc, Os, Platform, Tool, Version};
 use serde::Deserialize;
 
 use crate::{Artifact, Checksum, Client, Error};
 
 pub const VENDOR: &str = "temurin";
-pub const DEFAULT_URL: &str = "https://api.adoptium.net/v3";
+pub const URL: &str = "https://api.adoptium.net/v3";
 
 /// Long-term support lines, for when the server cannot be asked.
 pub const KNOWN_LTS: [u32; 5] = [8, 11, 17, 21, 25];
@@ -55,19 +55,15 @@ impl Lines {
 
 pub struct Adoptium<'a> {
     client: &'a Client,
-    url: String,
 }
 
 impl<'a> Adoptium<'a> {
-    pub fn new(client: &'a Client, url: &str) -> Self {
-        Self {
-            client,
-            url: url.trim_end_matches('/').to_owned(),
-        }
+    pub fn new(client: &'a Client) -> Self {
+        Self { client }
     }
 
     pub async fn lines(&self) -> Result<Lines, Error> {
-        let url = format!("{}/info/available_releases", self.url);
+        let url = format!("{URL}/info/available_releases");
         let lines = self.client.json(&url).await?;
         lines.ok_or_else(|| Error::Response {
             url,
@@ -118,10 +114,9 @@ impl<'a> Adoptium<'a> {
         let mut releases = Vec::new();
         for page in 0.. {
             let url = format!(
-                "{}/assets/feature_releases/{major}/{channel}?architecture={arch}&heap_size=normal\
+                "{URL}/assets/feature_releases/{major}/{channel}?architecture={arch}&heap_size=normal\
                  &image_type={}&jvm_impl=hotspot&os={os}&page={page}&page_size={PAGE_SIZE}\
                  &project=jdk&sort_order=DESC&vendor=eclipse",
-                self.url,
                 tool.id(),
             );
             let found: Vec<ApiRelease> = self.client.json(&url).await?.unwrap_or_default();
@@ -168,5 +163,58 @@ impl ApiRelease {
                 checksum: Checksum::Sha256(package.checksum?),
             },
         })
+    }
+}
+
+/// Where the files are; the API only refers to them.
+pub const FILES_URL: &str = "https://github.com";
+
+/// Whether `url` is a file that Adoptium published for `version`.
+pub fn is_official(version: &JavaVersion, url: &str) -> bool {
+    let release = || {
+        let project = url.strip_prefix(FILES_URL)?.strip_prefix("/adoptium/")?;
+        let (repository, path) = project.split_once("/releases/download/")?;
+        let (tag, file) = path.split_once('/')?;
+        let expected = format!("temurin{}-binaries", version.major());
+        let is_plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+        let is_safe = repository == expected && !file.is_empty() && file.bytes().all(is_plain);
+        let tag = tag.replace("%2B", "+");
+        is_safe.then(|| tag.parse::<JavaVersion>().ok())?
+    };
+    release().is_some_and(|published| published == *version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_official_files() {
+        let check = |version: &str, url: &str| is_official(&version.parse().unwrap(), url);
+        let base = "https://github.com/adoptium/temurin21-binaries/releases/download";
+        let file = "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz";
+        assert!(check(
+            "21.0.13.1+2",
+            &format!("{base}/jdk-21.0.13.1%2B2/{file}")
+        ));
+        let old =
+            "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/a.zip";
+        assert!(check("8.0.514+1", old));
+        for url in [
+            // Another version under the name of this one.
+            format!("{base}/jdk-21.0.2%2B13/{file}"),
+            format!("{base}/jdk-21.0.13.1%2B2/../../evil/{file}"),
+            format!("{base}/jdk-21.0.13.1%2B2/{file}?x"),
+            format!("{base}/jdk-21.0.13.1%2B2/"),
+            format!(
+                "https://github.com.evil.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/{file}"
+            ),
+            format!(
+                "https://github.com/evil/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/{file}"
+            ),
+            format!("https://github.com/adoptium/other/releases/download/jdk-21.0.13.1%2B2/{file}"),
+        ] {
+            assert!(!check("21.0.13.1+2", &url), "{url}");
+        }
     }
 }

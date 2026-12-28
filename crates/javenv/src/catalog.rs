@@ -1,9 +1,12 @@
 //! Where each tool finds its versions.
 
-use std::env;
+use std::collections::BTreeMap;
 
 use anyhow::Result;
-use javenv_core::{Choice, JavaVersion, Project, Tool, ToolVersion, Version, VersionReq};
+use futures_util::future::try_join_all;
+use javenv_core::{
+    Choice, JavaVersion, LockedTool, Platform, Project, Tool, ToolVersion, Version, VersionReq,
+};
 use javenv_fetch::{
     Artifact,
     adoptium::{self, Adoptium, Depth, KNOWN_LTS},
@@ -24,6 +27,9 @@ pub struct Available<V> {
     pub versions: Vec<V>,
     pub lts: Vec<u32>,
 }
+
+/// With the names of platforms, or [`LockedTool::ANY`].
+pub type Files = BTreeMap<String, Artifact>;
 
 pub trait Catalog {
     type Version: Version;
@@ -50,6 +56,16 @@ pub trait Catalog {
         req: &VersionReq<Self::Version>,
     ) -> Result<Option<(Self::Version, Artifact)>>;
 
+    /// The newest version that satisfies `req`, and its files by platform.
+    async fn files(
+        &self,
+        session: &Session,
+        req: &VersionReq<Self::Version>,
+    ) -> Result<Option<(Self::Version, Files)>>;
+
+    /// Whether `version` is really published at `url`.
+    fn is_official(&self, version: &Self::Version, url: &str) -> bool;
+
     /// What to do when nothing satisfies `req`.
     async fn advice(
         &self,
@@ -58,20 +74,12 @@ pub trait Catalog {
     ) -> Result<Option<String>>;
 }
 
-/// Mirrors will be configurable later; for now this exists for the tests.
-fn url(variable: &str, default: &str) -> String {
-    env::var(variable).unwrap_or_else(|_| default.to_owned())
-}
-
 /// JDKs or JREs.
 pub struct Java(pub Tool);
 
 impl Java {
     fn api(session: &Session) -> Adoptium<'_> {
-        Adoptium::new(
-            &session.client,
-            &url("JV_ADOPTIUM_URL", adoptium::DEFAULT_URL),
-        )
+        Adoptium::new(&session.client)
     }
 }
 
@@ -137,6 +145,31 @@ impl Catalog for Java {
         Ok(None)
     }
 
+    /// Platforms that do not have the version of this one are left out.
+    async fn files(
+        &self,
+        session: &Session,
+        req: &VersionReq<JavaVersion>,
+    ) -> Result<Option<(JavaVersion, Files)>> {
+        let Some((version, _)) = self.newest(session, req).await? else {
+            return Ok(None);
+        };
+        let api = Self::api(session);
+        let (majors, pre) = ([version.major()], version.is_prerelease());
+        let platforms = Platform::all().map(async |platform| {
+            let releases = api.releases(&majors, self.0, platform, pre, Depth::All);
+            let mut releases = releases.await?.into_iter();
+            let found = releases.find(|release| release.version == version);
+            Ok::<_, javenv_fetch::Error>(found.map(|r| (platform.to_string(), r.artifact)))
+        });
+        let files = try_join_all(platforms).await?;
+        Ok(Some((version, files.into_iter().flatten().collect())))
+    }
+
+    fn is_official(&self, version: &JavaVersion, url: &str) -> bool {
+        adoptium::is_official(version, url)
+    }
+
     async fn advice(
         &self,
         session: &Session,
@@ -165,20 +198,21 @@ impl Release {
 }
 
 impl BuildTool {
-    async fn releases(&self, session: &Session) -> Result<Vec<Release>> {
-        let client = &session.client;
-        if self.0 == Tool::Gradle {
-            let url = url("JV_GRADLE_URL", gradle::DEFAULT_URL);
-            let releases = gradle::releases(client, &url).await?;
-            return Ok(releases.into_iter().map(Release::Gradle).collect());
-        }
-        let distribution = if self.0 == Tool::Groovy {
+    fn distribution(&self) -> &'static maven::Distribution {
+        if self.0 == Tool::Groovy {
             &maven::GROOVY
         } else {
             &maven::MAVEN
-        };
-        let url = url("JV_MAVEN_URL", maven::DEFAULT_URL);
-        let releases = maven::releases(client, &url, distribution).await?;
+        }
+    }
+
+    async fn releases(&self, session: &Session) -> Result<Vec<Release>> {
+        let client = &session.client;
+        if self.0 == Tool::Gradle {
+            let releases = gradle::releases(client).await?;
+            return Ok(releases.into_iter().map(Release::Gradle).collect());
+        }
+        let releases = maven::releases(client, self.distribution()).await?;
         Ok(releases.into_iter().map(Release::Maven).collect())
     }
 }
@@ -227,6 +261,26 @@ impl Catalog for BuildTool {
                 Some((release.version, artifact))
             }
         })
+    }
+
+    async fn files(
+        &self,
+        session: &Session,
+        req: &VersionReq<ToolVersion>,
+    ) -> Result<Option<(ToolVersion, Files)>> {
+        let newest = self.newest(session, req).await?;
+        Ok(newest.map(|(version, artifact)| {
+            let files = [(LockedTool::ANY.to_owned(), artifact)];
+            (version, files.into())
+        }))
+    }
+
+    fn is_official(&self, version: &ToolVersion, url: &str) -> bool {
+        if self.0 == Tool::Gradle {
+            gradle::is_official(version, url)
+        } else {
+            self.distribution().is_official(version, url)
+        }
     }
 
     async fn advice(

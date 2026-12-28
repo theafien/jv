@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use javenv_core::{
-    Choice, Compatibility, Config, JavaVersion, Origin, Overrides, Project, Tool, ToolVersion,
-    Version, VersionReq, java_support,
+    Choice, Compatibility, Config, JavaVersion, Lock, Origin, Overrides, Project, Tool,
+    ToolVersion, UserConfig, Version, VersionReq, java_support, read_config,
 };
 use javenv_env::{AndroidSdk, Environment, Installed, Venv};
 use javenv_fetch::adoptium::KNOWN_LTS;
@@ -20,6 +20,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 use crate::{
     Session,
     catalog::{BuildTool, Catalog, Java, known_lts},
+    lock,
     versions::{self, parse},
 };
 
@@ -85,6 +86,17 @@ pub fn load(session: &Session, options: VersionOptions) -> Result<Project> {
     Ok(project)
 }
 
+/// Like [`load`], but with the exact versions of the lock, as it is now.
+pub fn load_locked(session: &Session, options: VersionOptions) -> Result<Project> {
+    let mut project = load(session, options)?;
+    if let Some(root) = &project.root
+        && let Some(lock) = Lock::read(&root.join(Lock::FILE))?
+    {
+        project.apply(&lock);
+    }
+    Ok(project)
+}
+
 fn current_dir() -> Result<PathBuf> {
     env::current_dir().context("could not find the current folder")
 }
@@ -132,6 +144,7 @@ impl Ready {
 /// if there is none. Uses the network only in that case.
 async fn ensure<C: Catalog>(
     session: &Session,
+    lock: Option<&Lock>,
     tool: Tool,
     catalog: &C,
     req: &VersionReq<C::Version>,
@@ -139,7 +152,12 @@ async fn ensure<C: Catalog>(
     if let Some(installed) = newest_installed(session, tool, req)? {
         return Ok(installed);
     }
-    versions::install(session, tool, catalog, req).await?;
+    match lock::find(session, lock, tool, catalog, req)? {
+        Some((version, file)) => {
+            versions::install_file(session, tool, &version, &file).await?;
+        }
+        None => versions::install(session, tool, catalog, req).await?,
+    }
     newest_installed(session, tool, req)?
         .with_context(|| format!("{tool} {req} is missing after being installed"))
 }
@@ -159,7 +177,12 @@ fn newest_installed<V: Version>(
 
 /// Makes the versions of `project` available, and also `needed` if the project
 /// does not mention it.
-async fn prepare(session: &Session, project: &Project, needed: Option<Tool>) -> Result<Ready> {
+async fn prepare(
+    session: &Session,
+    project: &Project,
+    lock: Option<&Lock>,
+    needed: Option<Tool>,
+) -> Result<Ready> {
     let mut tools = Vec::new();
     for tool in BUILD_TOOLS {
         let any = "latest".parse()?;
@@ -168,11 +191,14 @@ async fn prepare(session: &Session, project: &Project, needed: Option<Tool>) -> 
             None if needed == Some(tool) => &any,
             None => continue,
         };
-        tools.push((tool, ensure(session, tool, &BuildTool(tool), req).await?));
+        tools.push((
+            tool,
+            ensure(session, lock, tool, &BuildTool(tool), req).await?,
+        ));
     }
     let kind = project.java_kind;
     let java = match &project.java {
-        Some(choice) => ensure(session, kind, &Java(kind), &choice.req).await?,
+        Some(choice) => ensure(session, lock, kind, &Java(kind), &choice.req).await?,
         None => {
             // Nobody chose a Java, so take one that these tools support.
             let suits = |major| {
@@ -190,7 +216,7 @@ async fn prepare(session: &Session, project: &Project, needed: Option<Tool>) -> 
             } else {
                 let major = KNOWN_LTS.into_iter().rev().find(|major| suits(*major));
                 let req = major.map_or("lts".into(), |major| major.to_string());
-                ensure(session, kind, &Java(kind), &req.parse()?).await?
+                ensure(session, lock, kind, &Java(kind), &req.parse()?).await?
             }
         }
     };
@@ -244,13 +270,15 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
         || args.versions.maven.is_some()
         || args.versions.gradle.is_some()
         || args.versions.groovy.is_some();
-    let project = load(session, args.versions)?;
+    let mut project = load(session, args.versions)?;
+    let lock = lock::update(session, &mut project, false).await?;
+    let lock = lock.as_ref();
     for warning in &project.warnings {
         session.ui.warn(warning);
     }
     let (program, arguments) = args.command.split_first().context("no program was given")?;
     let needed = owner(program);
-    let ready = prepare(session, &project, needed).await?;
+    let ready = prepare(session, &project, lock, needed).await?;
     let mut environment = ready.environment(project.java_kind);
 
     // Editors rely on the links, so they must follow changes to the project.
@@ -264,7 +292,7 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
     if lasting {
         let venv = Venv::new(&venv_dir(&project)?);
         if venv.exists() {
-            let ready = prepare(session, &project, None).await?;
+            let ready = prepare(session, &project, lock, None).await?;
             venv.update(&ready.environment(project.java_kind))?;
         }
     }
@@ -275,7 +303,7 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
     {
         let mut runner = ready.java.version.clone();
         if let Some(req) = project.runtime(tool) {
-            let java = ensure(session, Tool::Jdk, &Java(Tool::Jdk), req).await?;
+            let java = ensure(session, lock, Tool::Jdk, &Java(Tool::Jdk), req).await?;
             if java.path != ready.java.path {
                 extra = toolchain(session, tool, &installed.version, &ready.java)?;
                 environment = Environment::default();
@@ -387,7 +415,7 @@ fn execute(mut command: std::process::Command, path: &Path) -> Result<()> {
 
 /// Prints which program would run, without installing anything.
 pub fn which(session: &Session, options: VersionOptions, program: &str) -> Result<()> {
-    let project = load(session, options)?;
+    let project = load_locked(session, options)?;
     let mut environment = Environment::default();
     let kind = project.java_kind;
     let any_java = "latest".parse()?;
@@ -444,13 +472,19 @@ fn venv_dir(project: &Project) -> Result<PathBuf> {
     }
 }
 
-pub async fn venv(session: &Session) -> Result<()> {
-    let project = load(session, VersionOptions::default())?;
+/// `jv venv`, or `jv sync` if `create_lock` is set.
+pub async fn venv(session: &Session, create_lock: bool) -> Result<()> {
+    let mut project = load(session, VersionOptions::default())?;
+    let lock = lock::update(session, &mut project, create_lock).await?;
+    let lock = lock.as_ref();
     for warning in &project.warnings {
         session.ui.warn(warning);
     }
-    let ready = prepare(session, &project, None).await?;
+    let ready = prepare(session, &project, lock, None).await?;
     for (tool, installed) in &ready.tools {
+        if let Some(req) = project.runtime(*tool) {
+            ensure(session, lock, Tool::Jdk, &Java(Tool::Jdk), req).await?;
+        }
         // Activating uses one Java for everything, whatever the runtime says.
         if let Some((_, message)) = problem(&project, *tool, installed, &ready.java.version) {
             session.ui.warn(&message);
@@ -560,7 +594,11 @@ pub fn use_versions(session: &Session, args: &UseArgs) -> Result<()> {
         existing.next().unwrap_or_else(|| dir.join(Project::FILE))
     };
     // Do not build on a file with mistakes.
-    Config::read(&path)?;
+    if args.global {
+        read_config::<UserConfig>(&path)?;
+    } else {
+        read_config::<Config>(&path)?;
+    }
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),

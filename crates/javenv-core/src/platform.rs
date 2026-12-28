@@ -30,6 +30,19 @@ pub enum Arch {
 }
 
 impl Platform {
+    /// Every supported platform.
+    pub fn all() -> impl Iterator<Item = Self> {
+        let systems = [
+            Os::Windows,
+            Os::Macos,
+            Os::Linux(Libc::Gnu),
+            Os::Linux(Libc::Musl),
+        ];
+        systems
+            .into_iter()
+            .flat_map(|os| [Arch::X64, Arch::Aarch64].map(|arch| Self { os, arch }))
+    }
+
     /// The platform `jv` is running on.
     pub fn current() -> Result<Self, ParseError> {
         let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);

@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use reqwest::StatusCode;
+use reqwest::{Certificate, NoProxy, Proxy, StatusCode};
 use serde::de::DeserializeOwned;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
@@ -18,23 +18,45 @@ const ATTEMPTS: u32 = 3;
 /// How long release lists are used without asking the server again.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 
+/// How to reach servers.
+#[derive(Debug, Default)]
+pub struct Settings {
+    /// Use only what was downloaded before.
+    pub offline: bool,
+    /// Beginnings of addresses, and what to use instead.
+    pub mirrors: Vec<(String, String)>,
+    pub proxy: Option<String>,
+    /// Certificates to trust besides those of the system, in PEM format.
+    pub certificates: Option<Vec<u8>>,
+}
+
 /// HTTP client with a cache for release metadata.
 pub struct Client {
+    offline: bool,
+    mirrors: Vec<(String, String)>,
     http: reqwest::Client,
     metadata: PathBuf,
     oldest_stale: Mutex<Option<SystemTime>>,
 }
 
 impl Client {
-    pub fn new(metadata: impl Into<PathBuf>) -> Result<Self, Error> {
-        let http = reqwest::Client::builder()
+    pub fn new(metadata: impl Into<PathBuf>, settings: Settings) -> Result<Self, Error> {
+        let mut http = reqwest::Client::builder()
             .user_agent(concat!("jv/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(Error::Setup)?;
+            .read_timeout(Duration::from_secs(30));
+        if let Some(proxy) = &settings.proxy {
+            let proxy = Proxy::all(proxy).map_err(Error::Setup)?;
+            http = http.proxy(proxy.no_proxy(NoProxy::from_env()));
+        }
+        if let Some(pem) = &settings.certificates {
+            let certificates = Certificate::from_pem_bundle(pem).map_err(Error::Setup)?;
+            http = http.tls_certs_merge(certificates);
+        }
         Ok(Self {
-            http,
+            offline: settings.offline,
+            mirrors: settings.mirrors,
+            http: http.build().map_err(Error::Setup)?,
             metadata: metadata.into(),
             oldest_stale: Mutex::new(None),
         })
@@ -43,6 +65,18 @@ impl Client {
     /// When the server was unreachable, the date of the oldest data used instead.
     pub fn stale_since(&self) -> Option<SystemTime> {
         *self.oldest_stale.lock().unwrap()
+    }
+
+    /// The address to use for an official one.
+    fn actual(&self, url: &str) -> String {
+        for (official, mirror) in &self.mirrors {
+            if let Some(rest) = url.strip_prefix(official.as_str())
+                && rest.starts_with('/')
+            {
+                return format!("{}{rest}", mirror.trim_end_matches('/'));
+            }
+        }
+        url.to_owned()
     }
 
     /// Fetches JSON, or `None` if the server has nothing at that address.
@@ -60,6 +94,7 @@ impl Client {
         url: &str,
         parse: impl Fn(&[u8]) -> Result<T, String>,
     ) -> Result<Option<T>, Error> {
+        let url = &self.actual(url);
         // An empty body records that there was nothing.
         let parse = |body: &[u8]| {
             if body.is_empty() {
@@ -81,6 +116,9 @@ impl Client {
             && let Some(value) = cached()
         {
             return Ok(value);
+        }
+        if self.offline {
+            return cached().ok_or_else(|| Error::Offline(url.to_owned()));
         }
         match self.get(url).await {
             Ok(body) => {
@@ -121,6 +159,9 @@ impl Client {
         dest: &Path,
         progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<(), Error> {
+        if self.offline {
+            return Err(Error::Offline(self.actual(&artifact.url)));
+        }
         let mut attempt = 1;
         let actual = loop {
             match self.download_once(artifact, dest, progress).await {
@@ -156,11 +197,12 @@ impl Client {
         dest: &Path,
         progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<String, Error> {
+        let url = self.actual(&artifact.url);
         let http = |source| Error::Http {
-            url: artifact.url.clone(),
+            url: url.clone(),
             source,
         };
-        let response = self.http.get(&artifact.url).send().await.map_err(http)?;
+        let response = self.http.get(&url).send().await.map_err(http)?;
         let response = response.error_for_status().map_err(http)?;
         let total = response.content_length();
         let mut body = response.bytes_stream();

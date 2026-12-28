@@ -1,0 +1,52 @@
+# Uses the real servers, unlike the tests in ci.yml. The lock in e2e/ was created
+# on Windows and has to install the same versions everywhere.
+name: End to end
+
+on:
+  push:
+    branches: [main]
+    paths: [e2e/**, .github/workflows/e2e.yml]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  project:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p javenv
+      - run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - name: Install from the lock
+        run: |
+          jv sync --locked
+          git diff --exit-code
+          jv jdk list --installed
+      - name: Work without the network
+        run: |
+          jv --offline sync
+          jv --offline run groovy -e 'println GroovySystem.version' | grep -F 4.0.34
+      - name: Build with Maven
+        run: |
+          jv --locked mvn -B -ntp verify
+          jv run java -cp target/classes App | grep -F 21.0.13.1
+      - name: Build with Gradle
+        run: jv --locked gradlew --console=plain -q run | grep -F 21.0.13.1
+      - name: Activate the environment
+        run: |
+          source .jvenv/bin/activate
+          java -version 2>&1 | grep -F 21.0.13.1
+          mvn -version | grep -F 3.9.16

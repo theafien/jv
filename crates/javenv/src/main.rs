@@ -1,16 +1,17 @@
 mod android;
 mod catalog;
+mod lock;
 mod project;
 mod ui;
 mod versions;
 
-use std::{ffi::OsString, process::ExitCode, time::SystemTime};
+use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, time::SystemTime};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use javenv_core::{JavaVersion, Platform, Tool, ToolVersion};
+use javenv_core::{JavaVersion, Platform, Tool, ToolVersion, UserConfig, read_config};
 use javenv_env::{Home, Store};
-use javenv_fetch::Client;
+use javenv_fetch::{Client, Settings, adoptium, android as fetch_android, gradle, maven};
 
 use crate::{
     android::AndroidCommand,
@@ -36,6 +37,12 @@ struct Global {
     /// Only print results and errors
     #[arg(short, long, global = true)]
     quiet: bool,
+    /// Never use the network; also with JV_OFFLINE=1
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Fail if jv.lock is missing or out of date; also with JV_LOCKED=1
+    #[arg(long, global = true)]
+    locked: bool,
 }
 
 #[derive(Subcommand)]
@@ -52,6 +59,14 @@ enum Command {
     /// Run Gradle; short for `jv run gradle`
     #[command(disable_help_flag = true)]
     Gradlew(Passthrough),
+    /// Record the exact versions of the project in jv.lock, for every platform
+    Lock {
+        /// Look for newer versions, instead of keeping those already locked
+        #[arg(long)]
+        upgrade: bool,
+    },
+    /// Install the versions in jv.lock and update .jvenv
+    Sync,
     /// Create or update .jvenv, for editors and for activating in a terminal
     Venv,
     /// Show which program would run, and why
@@ -107,11 +122,13 @@ struct Session {
     store: Store,
     client: Client,
     ui: Ui,
+    /// Whether `jv.lock` must be there and must not change.
+    locked: bool,
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse_from(with_separator(std::env::args_os()));
+    let cli = Cli::parse_from(with_separator(env::args_os()));
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -145,8 +162,9 @@ async fn run(cli: Cli) -> Result<()> {
     let platform = Platform::current()?;
     let session = Session {
         store: Store::new(home.clone(), platform),
-        client: Client::new(home.metadata())?,
+        client: Client::new(home.metadata(), settings(&home, cli.global.offline)?)?,
         ui: Ui::new(cli.global.quiet),
+        locked: cli.global.locked || is_set("JV_LOCKED"),
         home,
         platform,
     };
@@ -161,7 +179,12 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Gradlew(args) => {
             project::run(session, RunArgs::new("gradle", args.arguments)).await
         }
-        Command::Venv => project::venv(session).await,
+        Command::Lock { upgrade } => {
+            let mut project = project::load(session, VersionOptions::default())?;
+            lock::run(session, &mut project, upgrade).await
+        }
+        Command::Sync => project::venv(session, true).await,
+        Command::Venv => project::venv(session, false).await,
         Command::Which { program, versions } => project::which(session, versions, &program),
         Command::Jdk(command) => java(Tool::Jdk, command).await,
         Command::Jre(command) => java(Tool::Jre, command).await,
@@ -171,6 +194,46 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Android(command) => android::run(session, command).await,
         Command::Cache(command) => cache(session, &command),
     }
+}
+
+fn is_set(variable: &str) -> bool {
+    env::var_os(variable).is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+/// How to reach servers, from the user's configuration and from variables.
+fn settings(home: &Home, offline: bool) -> Result<Settings> {
+    let path = home.config();
+    let config: UserConfig = read_config(&path)?.unwrap_or_default();
+    let mirrors = config.mirrors;
+    let mirrors = [
+        ("JV_ADOPTIUM_URL", mirrors.adoptium, adoptium::URL),
+        ("JV_GITHUB_URL", mirrors.github, adoptium::FILES_URL),
+        ("JV_MAVEN_URL", mirrors.maven, maven::URL),
+        ("JV_GRADLE_URL", mirrors.gradle, gradle::URL),
+        ("JV_ANDROID_URL", mirrors.android, fetch_android::URL),
+    ];
+    let mirrors = mirrors
+        .into_iter()
+        .filter_map(|(variable, mirror, official)| {
+            let mirror = env::var(variable).ok().or(mirror)?;
+            Some((official.to_owned(), mirror))
+        });
+    let certificates = env::var_os("JV_CERTIFICATES")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let file = config.network.certificates?;
+            // Relative to the file that mentions it.
+            Some(path.with_file_name(file))
+        });
+    let certificates = certificates.map(|path| {
+        std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))
+    });
+    Ok(Settings {
+        offline: offline || is_set("JV_OFFLINE"),
+        mirrors: mirrors.collect(),
+        proxy: config.network.proxy,
+        certificates: certificates.transpose()?,
+    })
 }
 
 fn cache(session: &Session, command: &CacheCommand) -> Result<()> {

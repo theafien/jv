@@ -2,11 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use javenv_core::{ParseError, Tool, Version, VersionReq};
 use javenv_env::Installed;
-use javenv_fetch::adoptium::VENDOR;
+use javenv_fetch::{Artifact, adoptium::VENDOR};
 use serde_json::json;
 
 use crate::{
@@ -90,22 +90,41 @@ pub async fn install<C: Catalog>(
     req: &VersionReq<C::Version>,
 ) -> Result<()> {
     let Some((version, artifact)) = catalog.newest(session, req).await? else {
-        let place = if tool.is_java() {
-            format!(" for {}", session.platform)
-        } else {
-            String::new()
-        };
-        let advice = match catalog.advice(session, req).await? {
-            Some(advice) => format!(", {advice}"),
-            None => format!("; see `jv {} list`", tool.id()),
-        };
-        bail!("there is no {tool} {req}{place}{advice}");
+        return Err(not_found(session, tool, catalog, req).await?);
     };
     warn_if_stale(session);
+    install_file(session, tool, &version, &artifact).await
+}
+
+/// Explains that no version satisfies `req`.
+pub async fn not_found<C: Catalog>(
+    session: &Session,
+    tool: Tool,
+    catalog: &C,
+    req: &VersionReq<C::Version>,
+) -> Result<anyhow::Error> {
+    let place = if tool.is_java() {
+        format!(" for {}", session.platform)
+    } else {
+        String::new()
+    };
+    let advice = match catalog.advice(session, req).await? {
+        Some(advice) => format!(", {advice}"),
+        None => format!("; see `jv {} list`", tool.id()),
+    };
+    Ok(anyhow!("there is no {tool} {req}{place}{advice}"))
+}
+
+pub async fn install_file(
+    session: &Session,
+    tool: Tool,
+    version: &impl Version,
+    artifact: &Artifact,
+) -> Result<()> {
     session.ui.status(&format!("Installing {tool} {version}"));
     let result = session
         .store
-        .install(&session.client, tool, &version, &artifact, &session.ui)
+        .install(&session.client, tool, version, artifact, &session.ui)
         .await;
     session.ui.finish();
     let outcome = result?;
@@ -199,7 +218,7 @@ async fn list<C: Catalog>(
     }
 
     // A broken project file should not prevent looking at versions.
-    let project = project::load(session, VersionOptions::default());
+    let project = project::load_locked(session, VersionOptions::default());
     let project = project
         .inspect_err(|error| session.ui.warn(&error.to_string()))
         .ok();

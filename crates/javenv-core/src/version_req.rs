@@ -128,6 +128,11 @@ impl<V: Version> VersionReq<V> {
         }
     }
 
+    /// Whether this names one version in full.
+    pub fn is_exact(&self) -> bool {
+        matches!(&self.0, Kind::Exact(_))
+    }
+
     /// Whether this names a pre-release, such as `28-ea`.
     pub fn is_prerelease(&self) -> bool {
         matches!(&self.0, Kind::Exact(version) if version.is_prerelease())

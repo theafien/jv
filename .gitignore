@@ -1,2 +1,5 @@
 /target
 .jvenv/
+/e2e/.gradle/
+/e2e/build/
+/e2e/target/

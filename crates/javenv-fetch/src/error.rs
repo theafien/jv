@@ -20,6 +20,9 @@ pub enum Error {
         actual: String,
     },
 
+    #[error("{0} is needed, but `--offline` prevents downloading it")]
+    Offline(String),
+
     #[error("{0} has no published checksum, so it cannot be verified")]
     Unverified(String),
 

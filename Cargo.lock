@@ -952,6 +952,7 @@ dependencies = [
  "assert_cmd",
  "clap",
  "flate2",
+ "futures-util",
  "indicatif",
  "javenv-core",
  "javenv-env",

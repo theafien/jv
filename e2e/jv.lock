@@ -1,0 +1,62 @@
+# Created by jv. Commit this file, and change it only with `jv lock`.
+format = 1
+
+[[tool]]
+name = "gradle"
+request = "9"
+version = "9.9.4"
+
+[tool.files.any]
+url = "https://services.gradle.org/distributions/gradle-9.9.4-bin.zip"
+checksum = "sha256:b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b"
+
+[[tool]]
+name = "groovy"
+request = "4"
+version = "4.0.34"
+
+[tool.files.any]
+url = "https://repo.maven.apache.org/maven2/org/apache/groovy/groovy-binary/4.0.34/groovy-binary-4.0.34.zip"
+checksum = "sha512:a9d0dff0be3265aec6b5f4fb5f2194a838a7a53b02efd339ef6d8334e3a1655a85e36099ed0b1e1c2729256996cfae393bffe976675e034807f3d22a4ab1772a"
+
+[[tool]]
+name = "jdk"
+request = "21"
+version = "21.0.13.1+2"
+
+[tool.files.linux-aarch64]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1"
+
+[tool.files.linux-aarch64-musl]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_alpine-linux_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:8e3ef290b2c182fed0f4318dfb928cde1f5b95bf5c28ff4bb236d38b0b177a74"
+
+[tool.files.linux-x64]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e"
+
+[tool.files.linux-x64-musl]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_alpine-linux_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:87af8e1557222db2a29c9d055c34a317916b4ddbdb91474d04b35229d337193e"
+
+[tool.files.macos-aarch64]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:48067f2b7c958ed104a9d8a5749be7d25220b0a356b4d2d1bcfaab3e16ad0b14"
+
+[tool.files.macos-x64]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13.1_2.tar.gz"
+checksum = "sha256:1b5eff1741bb83d32e2e19aade71452bb42e40f047c01d3e178d438304c9a26d"
+
+[tool.files.windows-x64]
+url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
+checksum = "sha256:bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2"
+
+[[tool]]
+name = "maven"
+request = "3.9"
+version = "3.9.16"
+
+[tool.files.any]
+url = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip"
+checksum = "sha512:ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3"
