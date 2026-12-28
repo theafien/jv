@@ -407,10 +407,35 @@ fn execute(mut command: std::process::Command, path: &Path) -> Result<()> {
     // The console also sends Ctrl+C to the program, which decides what to do.
     // Listening keeps it from ending this process.
     let _listener = tokio::signal::windows::ctrl_c();
+    keep_own_handles();
     let status = command
         .status()
         .with_context(|| format!("could not run {}", path.display()))?;
     std::process::exit(status.code().unwrap_or(1))
+}
+
+/// Keeps the input and output of this process from being inherited.
+///
+/// Programs get copies of them, made for that purpose. With the originals as well,
+/// which programs do not know about, whatever they leave running in the background
+/// would keep the output open. In `jv gradlew build | more`, `more` would wait for
+/// the Gradle daemon to end.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn keep_own_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        // SAFETY: only changes a flag of a handle that this process owns, and does
+        // nothing if there is none. Failing leaves things as they were.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
 }
 
 /// Prints which program would run, without installing anything.

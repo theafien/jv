@@ -458,3 +458,63 @@ fn activates_in_windows_shells() {
     let expected = format!("{java}\nJAVA_HOME={java}\nARG=hello\nbefore []\n");
     assert_eq!(texts(&output).0, expected);
 }
+
+/// Gradle leaves a daemon running. It keeps its own output from the daemon, but
+/// cannot know about other copies of it, which would keep a pipe open.
+#[cfg(windows)]
+mod background {
+    use std::{
+        os::windows::io::AsRawHandle,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    const ROLE: &str = "JV_TEST_ROLE";
+    const PAUSE: Duration = Duration::from_secs(8);
+
+    /// Not a test: the program and its daemon, when run by the test below.
+    #[test]
+    // Not waiting for the daemon is the point.
+    #[allow(unsafe_code, clippy::zombie_processes)]
+    fn helper() {
+        match std::env::var(ROLE).as_deref() {
+            Ok("daemon") => std::thread::sleep(PAUSE),
+            Ok("program") => {
+                let own = [
+                    std::io::stdin().as_raw_handle(),
+                    std::io::stdout().as_raw_handle(),
+                    std::io::stderr().as_raw_handle(),
+                ];
+                for handle in own {
+                    // SAFETY: changes a flag of a handle that this process owns.
+                    unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+                }
+                let program = std::env::current_exe().unwrap();
+                Command::new(program)
+                    .args(["--exact", "background::helper"])
+                    .env(ROLE, "daemon")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn output_ends_with_the_program_and_not_with_its_daemon() {
+        let jv = super::Fixture::new();
+        jv.java("jdk", "21.0.13+9");
+        let program = std::env::current_exe().unwrap();
+        let program = program.to_str().unwrap();
+        let mut command = jv.command(&["run", program, "--exact", "background::helper"]);
+        let start = Instant::now();
+        let output = command.env(ROLE, "program").output().unwrap();
+        assert!(output.status.success());
+        assert!(start.elapsed() < PAUSE, "waited for the daemon");
+    }
+}
