@@ -1,0 +1,168 @@
+# jv
+
+[English](README.md) | **Português**
+
+O `jv` cuida das ferramentas Java de um projeto: **JDK, JRE, Maven, Gradle, Groovy e SDK do Android**. Você diz de quais versões o projeto precisa, e o `jv` baixa, confere e executa. A ideia é fazer pelo Java o que o [uv](https://github.com/astral-sh/uv) faz pelas versões e pelos ambientes do Python.
+
+```console
+$ jv use jdk@21 maven@3.9
+$ jv mvn verify
+```
+
+Isso funciona em uma máquina sem Java. Nada é instalado no sistema, e não é preciso ser administrador.
+
+> [!NOTE]
+> O `jv` está em fase inicial. Ainda não há versões publicadas, e os comandos e formatos de arquivo podem mudar.
+
+## Recursos
+
+- **Versões por projeto**, em um `jv.toml` que vai para o Git.
+- **As mesmas versões em todo lugar**, com um `jv.lock` que vale para Windows, Linux e macOS.
+- **Instalação sob demanda**: `jv run`, `jv mvn` e `jv gradlew` baixam o que faltar.
+- **Várias versões lado a lado**, compartilhadas entre os projetos.
+- **Downloads conferidos**: todo arquivo precisa bater com o hash publicado.
+- **Funciona com projetos existentes**: lê `.java-version`, `.sdkmanrc` e os wrappers do Maven e do Gradle.
+- **Uma pasta `.jvenv`** para configurar no editor, com scripts para ativar no terminal.
+
+O `jv` não substitui o Maven nem o Gradle. Eles continuam compilando o projeto e resolvendo as dependências; o `jv` escolhe qual versão deles roda, e em qual Java.
+
+## Instalação
+
+Por enquanto, o `jv` é compilado a partir do código-fonte, com [Rust](https://rustup.rs) e um compilador C:
+
+```sh
+cargo install --locked --git https://github.com/theafien/jv javenv
+```
+
+O pacote se chama `javenv`, e o comando é `jv`.
+
+## Primeiros passos
+
+Na pasta de um projeto existente:
+
+```sh
+jv init            # cria o jv.toml a partir do pom.xml, do build.gradle ou dos wrappers
+jv mvn verify      # ou: jv gradlew build
+```
+
+Para escolher as versões:
+
+```sh
+jv use jdk@21 gradle@9
+jv run java -version
+```
+
+## Comandos
+
+| Comando | O que faz |
+|---|---|
+| `jv init` | Cria o `jv.toml` do projeto nesta pasta |
+| `jv use jdk@21 maven@3.9` | Muda as versões do projeto; `--global` define os seus padrões |
+| `jv run <programa>` | Executa um programa com as versões do projeto |
+| `jv mvn ...`, `jv gradlew ...` | Executam o Maven e o Gradle |
+| `jv lock` | Grava as versões exatas no `jv.lock`; `--upgrade` procura mais novas |
+| `jv sync` | Instala o que está no `jv.lock` e atualiza o `.jvenv` |
+| `jv venv` | Cria ou atualiza o `.jvenv` sem criar um lock |
+| `jv which mvn` | Mostra qual programa seria executado e por quê |
+| `jv jdk install 21` | Instala uma versão; há também `list` e `uninstall` |
+| `jv jre`, `jv maven`, `jv gradle`, `jv groovy` | O mesmo, para as outras ferramentas |
+| `jv android install 36` | Instala pacotes do SDK do Android, depois que você aceita as licenças |
+| `jv cache clean` | Apaga os dados baixados; as versões instaladas ficam |
+
+`--offline` nunca usa a rede. `--locked` falha se o `jv.lock` faltar ou estiver desatualizado. Use `jv help <comando>` para ver os detalhes.
+
+Atenção à diferença entre `jv gradle`, que gerencia versões do Gradle, e `jv gradlew`, que o executa. Com `jv maven` e `jv mvn` é igual.
+
+## jv.toml
+
+```toml
+[java]
+version = "21"      # ou "21.0.13", ">=17,<22", "lts"
+kind = "jdk"        # ou "jre"
+
+[tools]
+maven = "3.9"
+gradle = "9"
+groovy = "6"
+
+[tools.runtime]     # opcional: o Java que executa uma ferramenta
+gradle = "21"
+```
+
+O `[tools.runtime]` serve para projetos em um Java antigo. O Gradle 9, por exemplo, precisa do Java 17 ou mais novo para rodar, mas compila um projeto Java 8. O `jv` informa ao Gradle e ao Maven onde está o Java do projeto, e o projeto o seleciona com toolchains.
+
+As versões são procuradas nesta ordem:
+
+1. opções como `jv run --java 21`
+2. as variáveis `JV_JAVA`, `JV_MAVEN`, `JV_GRADLE` e `JV_GROOVY`
+3. `jv.toml`, nesta pasta ou na mais próxima acima dela
+4. `.java-version` e `.sdkmanrc`
+5. os wrappers do Maven e do Gradle
+6. os seus padrões, definidos com `jv use --global`
+
+## jv.lock
+
+O `jv lock` grava a versão, o endereço e o hash de cada ferramenta, para todas as plataformas em que ela existe. Coloque o arquivo no Git e instale a partir dele na CI:
+
+```sh
+jv sync --locked
+jv --locked mvn verify
+```
+
+As versões travadas só mudam quando você muda o projeto ou roda `jv lock --upgrade`. Endereços que não sejam os oficiais de cada versão são recusados, para que um projeto não possa trocar uma ferramenta por outro arquivo.
+
+## Editores e terminais
+
+`jv sync` e `jv venv` criam a pasta `.jvenv`, que o Git já ignora. Configure o JDK do seu editor como `.jvenv/java`: o caminho continua o mesmo quando a versão muda.
+
+Para usar as versões direto no terminal:
+
+| Shell | Comando |
+|---|---|
+| bash, zsh | `source .jvenv/bin/activate` |
+| PowerShell | `.jvenv\bin\activate.ps1` |
+| cmd | `.jvenv\bin\activate.bat` |
+
+`deactivate` desfaz a ativação; no cmd, rode `.jvenv\bin\deactivate.bat`.
+
+## Configuração
+
+Tudo fica em `%LOCALAPPDATA%\jv` no Windows e em `~/.local/share/jv` no Linux e no macOS. Defina `JV_HOME` para usar outra pasta. As suas configurações ficam no `config.toml` dessa pasta:
+
+```toml
+[java]
+version = "21"      # para pastas que não escolhem uma versão
+
+[mirrors]           # também: gradle, adoptium, github e android
+maven = "https://nexus.example.com/repository/maven-central"
+
+[network]
+proxy = "http://proxy.example.com:8080"
+certificates = "empresa.pem"
+```
+
+Espelhos, proxy e certificados não são aceitos no `jv.toml`, para que um projeto não possa decidir de onde vêm os programas.
+
+## De onde vêm os arquivos
+
+| Ferramenta | Fonte | Hash |
+|---|---|---|
+| JDK, JRE | [Eclipse Temurin](https://adoptium.net) | SHA-256 |
+| Maven, Groovy | [Maven Central](https://repo.maven.apache.org/maven2) | SHA-512, ou SHA-1 em versões antigas |
+| Gradle | [services.gradle.org](https://services.gradle.org) | SHA-256 |
+| SDK do Android | [Google](https://developer.android.com/studio) | SHA-1, o único publicado |
+
+Por enquanto, o Temurin é o único fornecedor de Java disponível.
+
+## Desenvolvimento
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+Os testes usam um servidor falso. O projeto em [`e2e/`](e2e) é instalado e compilado com os servidores reais, em um fluxo separado.
+
+## Licença
+
+Ainda não foi escolhida uma licença.
