@@ -2,6 +2,7 @@ mod android;
 mod catalog;
 mod lock;
 mod project;
+mod setup;
 mod ui;
 mod versions;
 
@@ -10,13 +11,14 @@ use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, time::SystemTime
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use javenv_core::{JavaVersion, Platform, Tool, ToolVersion, UserConfig, read_config};
-use javenv_env::{Home, Store};
+use javenv_env::{Bin, Home, Store};
 use javenv_fetch::{Client, Settings, adoptium, android as fetch_android, gradle, maven};
 
 use crate::{
     android::AndroidCommand,
     catalog::{BuildTool, Java},
     project::{RunArgs, UseArgs, VersionOptions},
+    setup::{SelfCommand, ShimsCommand},
     ui::Ui,
     versions::VersionCommand,
 };
@@ -32,7 +34,7 @@ struct Cli {
     global: Global,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Global {
     /// Only print results and errors
     #[arg(short, long, global = true)]
@@ -94,6 +96,14 @@ enum Command {
     /// Install, list and remove Android SDK packages
     #[command(subcommand)]
     Android(AndroidCommand),
+    /// Switch versions automatically, without `jv run`
+    #[command(subcommand)]
+    Shims(ShimsCommand),
+    /// Look for problems with this machine and this folder
+    Doctor,
+    /// Install or update jv itself
+    #[command(subcommand, name = "self")]
+    Jv(SelfCommand),
     /// Manage downloaded data
     #[command(subcommand)]
     Cache(CacheCommand),
@@ -128,8 +138,13 @@ struct Session {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse_from(with_separator(env::args_os()));
-    match run(cli).await {
+    let mut arguments = env::args_os();
+    let name = arguments.next().unwrap_or_default();
+    let result = match Bin::shim(name.as_ref()) {
+        Some(program) => shim(program, arguments.collect()).await,
+        None => run(Cli::parse_from(with_separator(env::args_os()))).await,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
@@ -157,18 +172,26 @@ fn with_separator(arguments: impl Iterator<Item = OsString>) -> Vec<OsString> {
     arguments
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn shim(program: &str, arguments: Vec<OsString>) -> Result<()> {
+    let session = session(&Global::default())?;
+    project::shim(&session, program, arguments).await
+}
+
+fn session(global: &Global) -> Result<Session> {
     let home = Home::from_env().context("could not find your data folder; set JV_HOME")?;
     let platform = Platform::current()?;
-    let session = Session {
+    Ok(Session {
         store: Store::new(home.clone(), platform),
-        client: Client::new(home.metadata(), settings(&home, cli.global.offline)?)?,
-        ui: Ui::new(cli.global.quiet),
-        locked: cli.global.locked || is_set("JV_LOCKED"),
+        client: Client::new(home.metadata(), settings(&home, global.offline)?),
+        ui: Ui::new(global.quiet),
+        locked: global.locked || is_set("JV_LOCKED"),
         home,
         platform,
-    };
-    let session = &session;
+    })
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let session = &session(&cli.global)?;
     let java = |tool, command| versions::run(session, tool, Java(tool), command);
     let build = |tool, command| versions::run(session, tool, BuildTool(tool), command);
     match cli.command {
@@ -192,6 +215,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Gradle(command) => build(Tool::Gradle, command).await,
         Command::Groovy(command) => build(Tool::Groovy, command).await,
         Command::Android(command) => android::run(session, command).await,
+        Command::Shims(command) => setup::shims(session, &command),
+        Command::Doctor => setup::doctor(session),
+        Command::Jv(command) => setup::jv(session, &command).await,
         Command::Cache(command) => cache(session, &command),
     }
 }

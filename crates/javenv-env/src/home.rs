@@ -59,6 +59,11 @@ impl Home {
         self.0.join("config.toml")
     }
 
+    /// The only folder that has to be in `PATH`.
+    pub fn bin(&self) -> PathBuf {
+        self.0.join("bin")
+    }
+
     pub fn locks(&self) -> PathBuf {
         self.0.join("locks")
     }

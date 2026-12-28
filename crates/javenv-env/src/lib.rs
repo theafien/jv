@@ -1,17 +1,21 @@
 //! Where `jv` keeps what it installs.
 
 mod android;
+mod bin;
 mod disk;
 mod environment;
 mod home;
+mod path;
 mod store;
 mod venv;
 
 use std::{io, path::PathBuf};
 
 pub use android::{AndroidSdk, InstalledPackage};
-pub use environment::Environment;
+pub use bin::Bin;
+pub use environment::{Environment, find_program, is_same};
 pub use home::Home;
+pub use path::UserPath;
 pub use store::{Installed, Outcome, Store};
 pub use venv::Venv;
 

@@ -2,7 +2,7 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     time::{Duration, SystemTime},
 };
 
@@ -32,15 +32,29 @@ pub struct Settings {
 
 /// HTTP client with a cache for release metadata.
 pub struct Client {
-    offline: bool,
-    mirrors: Vec<(String, String)>,
-    http: reqwest::Client,
+    settings: Settings,
+    /// Created when first needed: shims run on every call of `java`, and mostly
+    /// without the network.
+    http: OnceLock<reqwest::Client>,
     metadata: PathBuf,
     oldest_stale: Mutex<Option<SystemTime>>,
 }
 
 impl Client {
-    pub fn new(metadata: impl Into<PathBuf>, settings: Settings) -> Result<Self, Error> {
+    pub fn new(metadata: impl Into<PathBuf>, settings: Settings) -> Self {
+        Self {
+            settings,
+            http: OnceLock::new(),
+            metadata: metadata.into(),
+            oldest_stale: Mutex::new(None),
+        }
+    }
+
+    fn http(&self) -> Result<&reqwest::Client, Error> {
+        if let Some(http) = self.http.get() {
+            return Ok(http);
+        }
+        let settings = &self.settings;
         let mut http = reqwest::Client::builder()
             .user_agent(concat!("jv/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
@@ -53,13 +67,8 @@ impl Client {
             let certificates = Certificate::from_pem_bundle(pem).map_err(Error::Setup)?;
             http = http.tls_certs_merge(certificates);
         }
-        Ok(Self {
-            offline: settings.offline,
-            mirrors: settings.mirrors,
-            http: http.build().map_err(Error::Setup)?,
-            metadata: metadata.into(),
-            oldest_stale: Mutex::new(None),
-        })
+        let http = http.build().map_err(Error::Setup)?;
+        Ok(self.http.get_or_init(|| http))
     }
 
     /// When the server was unreachable, the date of the oldest data used instead.
@@ -69,7 +78,7 @@ impl Client {
 
     /// The address to use for an official one.
     fn actual(&self, url: &str) -> String {
-        for (official, mirror) in &self.mirrors {
+        for (official, mirror) in &self.settings.mirrors {
             if let Some(rest) = url.strip_prefix(official.as_str())
                 && rest.starts_with('/')
             {
@@ -117,10 +126,11 @@ impl Client {
         {
             return Ok(value);
         }
-        if self.offline {
+        if self.settings.offline {
             return cached().ok_or_else(|| Error::Offline(url.to_owned()));
         }
-        match self.get(url).await {
+        let http = self.http()?;
+        match get(http, url).await {
             Ok(body) => {
                 let value = parse(&body)?;
                 // The cache is only an optimization, so failing to write is fine.
@@ -141,17 +151,6 @@ impl Client {
         }
     }
 
-    async fn get(&self, url: &str) -> reqwest::Result<Vec<u8>> {
-        retry(async || {
-            let response = self.http.get(url).send().await?;
-            if response.status() == StatusCode::NOT_FOUND {
-                return Ok(Vec::new());
-            }
-            Ok(response.error_for_status()?.bytes().await?.into())
-        })
-        .await
-    }
-
     /// Downloads `artifact` to `dest`, which only remains if the checksum matches.
     pub async fn download(
         &self,
@@ -159,7 +158,7 @@ impl Client {
         dest: &Path,
         progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<(), Error> {
-        if self.offline {
+        if self.settings.offline {
             return Err(Error::Offline(self.actual(&artifact.url)));
         }
         let mut attempt = 1;
@@ -202,7 +201,7 @@ impl Client {
             url: url.clone(),
             source,
         };
-        let response = self.http.get(&url).send().await.map_err(http)?;
+        let response = self.http()?.get(&url).send().await.map_err(http)?;
         let response = response.error_for_status().map_err(http)?;
         let total = response.content_length();
         let mut body = response.bytes_stream();
@@ -251,6 +250,17 @@ impl Hasher {
             Self::Sha512(hasher) => hex(&hasher.finalize()),
         }
     }
+}
+
+async fn get(http: &reqwest::Client, url: &str) -> reqwest::Result<Vec<u8>> {
+    retry(async || {
+        let response = http.get(url).send().await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        Ok(response.error_for_status()?.bytes().await?.into())
+    })
+    .await
 }
 
 async fn retry<T>(mut request: impl AsyncFnMut() -> reqwest::Result<T>) -> reqwest::Result<T> {

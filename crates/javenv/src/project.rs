@@ -13,7 +13,7 @@ use javenv_core::{
     Choice, Compatibility, Config, JavaVersion, Lock, Origin, Overrides, Project, Tool,
     ToolVersion, UserConfig, Version, VersionReq, java_support, read_config,
 };
-use javenv_env::{AndroidSdk, Environment, Installed, Venv};
+use javenv_env::{AndroidSdk, Bin, Environment, Installed, Venv, find_program};
 use javenv_fetch::adoptium::KNOWN_LTS;
 use toml_edit::{DocumentMut, Item, Table, value};
 
@@ -48,6 +48,9 @@ pub struct RunArgs {
     /// The program and its arguments
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<OsString>,
+    /// Print nothing but errors: other programs read the output of `java -version`.
+    #[arg(skip)]
+    is_shim: bool,
 }
 
 impl RunArgs {
@@ -57,6 +60,7 @@ impl RunArgs {
         Self {
             versions: VersionOptions::default(),
             command,
+            is_shim: false,
         }
     }
 }
@@ -266,6 +270,11 @@ fn problem(
 
 /// Runs a program and ends this process with its exit code.
 pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
+    let warn = |message: &str| {
+        if !args.is_shim {
+            session.ui.warn(message);
+        }
+    };
     let overridden = args.versions.java.is_some()
         || args.versions.maven.is_some()
         || args.versions.gradle.is_some()
@@ -274,7 +283,7 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
     let lock = lock::update(session, &mut project, false).await?;
     let lock = lock.as_ref();
     for warning in &project.warnings {
-        session.ui.warn(warning);
+        warn(warning);
     }
     let (program, arguments) = args.command.split_first().context("no program was given")?;
     let needed = owner(program);
@@ -316,18 +325,18 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
         }
         match problem(&project, tool, installed, &runner) {
             Some((Compatibility::Unsupported, message)) => bail!(message),
-            Some((_, message)) => session.ui.warn(&message),
+            Some((_, message)) => warn(&message),
             None => {}
         }
         if project.java_kind == Tool::Jre && tool != Tool::Groovy && extra.is_empty() {
-            session.ui.warn(&format!(
+            warn(&format!(
                 "{tool} cannot compile with a JRE; use `jv use jdk@{}`",
                 ready.java.version.major()
             ));
         }
     }
 
-    let Some(path) = environment.find(program) else {
+    let Some(path) = environment.find(program, &session.home.bin()) else {
         bail!("there is no program `{}`", program.display());
     };
     let mut command = environment.command(&path);
@@ -337,6 +346,36 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
     command.args(extra).args(arguments);
     session.ui.finish();
     execute(command, &path)
+}
+
+/// Runs a program for its shim. Folders where nothing chooses a version get what
+/// would run without `jv`, if there is something.
+pub async fn shim(session: &Session, program: &str, arguments: Vec<OsString>) -> Result<()> {
+    let project = load(session, VersionOptions::default())?;
+    let tool = owner(OsStr::new(program));
+    let is_chosen = match tool {
+        Some(tool) => project.tool(tool).is_some(),
+        None => project.java.is_some(),
+    };
+    let bin = Bin::new(session.home.clone());
+    if !is_chosen && let Some(path) = find_program(program, &bin.path()) {
+        let environment = if project.java.is_some() {
+            let mut project = project;
+            let lock = lock::update(session, &mut project, false).await?;
+            let ready = prepare(session, &project, lock.as_ref(), None).await?;
+            ready.environment(project.java_kind)
+        } else {
+            Environment::default()
+        };
+        let mut command = environment.command(&path);
+        command.args(arguments);
+        return execute(command, &path);
+    }
+    let args = RunArgs {
+        is_shim: true,
+        ..RunArgs::new(program, arguments)
+    };
+    run(session, args).await
 }
 
 /// Arguments that tell a tool about the Java of the project, when another one

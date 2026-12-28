@@ -43,22 +43,25 @@ impl Environment {
             .find_map(|dir| executable(&dir.join(program)))
     }
 
-    /// Finds a program like a shell with this environment would.
-    pub fn find(&self, program: &OsStr) -> Option<PathBuf> {
+    /// Finds a program like a shell with this environment would, except in `skip`:
+    /// programs of `jv` that would only lead back here.
+    pub fn find(&self, program: &OsStr, skip: &Path) -> Option<PathBuf> {
         let path = Path::new(program);
         if path.components().count() > 1 {
             return executable(&std::path::absolute(path).ok()?);
         }
-        let inherited = env::var_os("PATH").unwrap_or_default();
         self.folders()
-            .chain(env::split_paths(&inherited))
             .find_map(|dir| executable(&dir.join(program)))
+            .or_else(|| find_program(program, skip))
     }
 
     /// A command that runs `program` in this environment. Only the new process
     /// is affected.
     pub fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
+        if self.homes.is_empty() {
+            return command;
+        }
         let inherited = env::var_os("PATH").unwrap_or_default();
         let folders = self.folders().chain(env::split_paths(&inherited));
         // Fails only if a folder has the separator in its name, and then the
@@ -71,6 +74,22 @@ impl Environment {
             command.env(variable(*tool), home);
         }
         command
+    }
+}
+
+/// Finds a program in `PATH`, except in the folder `skip`.
+pub fn find_program(program: impl AsRef<Path>, skip: &Path) -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    env::split_paths(&path)
+        .filter(|dir| !is_same(dir, skip))
+        .find_map(|dir| executable(&dir.join(program.as_ref())))
+}
+
+/// Whether two paths lead to the same place.
+pub fn is_same(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }
 

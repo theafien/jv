@@ -8,6 +8,7 @@ mod archive;
 mod client;
 mod error;
 pub mod gradle;
+pub mod jv;
 pub mod maven;
 
 pub use archive::extract;
