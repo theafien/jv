@@ -255,7 +255,10 @@ async fn refuses_an_archive_without_the_compiler() {
     jv.publish("jdk", 21, "ga", &[wrong]).await;
     jv.serve_files("jre").await;
     let stderr = jv.fails(&["jdk", "install", "21"]);
-    assert!(stderr.contains("does not contain a JDK"), "{stderr}");
+    assert!(
+        stderr.contains("does not contain a working JDK"),
+        "{stderr}"
+    );
     assert_eq!(jv.store("jdk"), [""; 0]);
     jv.assert_no_leftovers();
 }

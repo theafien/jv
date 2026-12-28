@@ -1042,6 +1042,7 @@ dependencies = [
  "javenv-env",
  "javenv-fetch",
  "serde_json",
+ "sha1",
  "sha2",
  "tar",
  "tempfile",
@@ -1076,8 +1077,10 @@ dependencies = [
  "futures-util",
  "javenv-core",
  "reqwest",
+ "roxmltree",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tar",
  "tempfile",
@@ -1469,7 +1472,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1602,6 +1605,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

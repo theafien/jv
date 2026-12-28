@@ -1,14 +1,13 @@
-use std::{collections::BTreeMap, env, time::SystemTime};
+use std::{collections::BTreeMap, env};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use indicatif::HumanDuration;
 use javenv_core::{JavaVersion, Tool, Version, VersionReq};
 use javenv_env::Installed;
-use javenv_fetch::adoptium::{Adoptium, DEFAULT_URL, KNOWN_LTS, Release, VENDOR};
+use javenv_fetch::adoptium::{Adoptium, DEFAULT_URL, Depth, KNOWN_LTS, Release, VENDOR};
 use serde_json::json;
 
-use crate::Session;
+use crate::{Session, warn_if_stale};
 
 type Req = VersionReq<JavaVersion>;
 
@@ -116,7 +115,7 @@ async fn newest(session: &Session, tool: Tool, req: &Req) -> Result<Option<Relea
             continue;
         }
         let found = adoptium
-            .releases(&[major], tool, session.platform, pre)
+            .releases(&[major], tool, session.platform, pre, Depth::All)
             .await?
             .into_iter()
             .filter(|release| req.matches(&release.version, &lines.lts))
@@ -161,8 +160,13 @@ async fn list(session: &Session, tool: Tool, args: &ListArgs) -> Result<()> {
         if let Some(req) = &args.version {
             majors.retain(|major| req.accepts_major(*major, &lines.lts));
         }
+        let depth = if args.all || args.version.is_some() {
+            Depth::All
+        } else {
+            Depth::Recent
+        };
         available = adoptium
-            .releases(&majors, tool, session.platform, pre)
+            .releases(&majors, tool, session.platform, pre, depth)
             .await?;
         lts = lines.lts;
         warn_if_stale(session);
@@ -224,14 +228,4 @@ async fn list(session: &Session, tool: Tool, args: &ListArgs) -> Result<()> {
         println!("{:<22} {label:<4} {place}", version.to_string());
     }
     Ok(())
-}
-
-fn warn_if_stale(session: &Session) {
-    if let Some(date) = session.client.stale_since() {
-        let age = SystemTime::now().duration_since(date).unwrap_or_default();
-        session.ui.warn(&format!(
-            "could not reach the server; using the list of versions from {} ago",
-            HumanDuration(age)
-        ));
-    }
 }

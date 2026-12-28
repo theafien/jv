@@ -9,9 +9,10 @@ use std::{
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use crate::{Artifact, Error};
+use crate::{Artifact, Checksum, Error, hex};
 
 const ATTEMPTS: u32 = 3;
 /// How long release lists are used without asking the server again.
@@ -46,10 +47,27 @@ impl Client {
 
     /// Fetches JSON, or `None` if the server has nothing at that address.
     pub(crate) async fn json<T: DeserializeOwned>(&self, url: &str) -> Result<Option<T>, Error> {
+        self.metadata(url, |body| {
+            serde_json::from_slice(body).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Fetches a document and reads it with `parse`, using the cache when possible.
+    /// Returns `None` if the server has nothing at that address.
+    pub(crate) async fn metadata<T>(
+        &self,
+        url: &str,
+        parse: impl Fn(&[u8]) -> Result<T, String>,
+    ) -> Result<Option<T>, Error> {
+        // An empty body records that there was nothing.
         let parse = |body: &[u8]| {
-            serde_json::from_slice(body).map_err(|source| Error::Json {
+            if body.is_empty() {
+                return Ok(None);
+            }
+            parse(body).map(Some).map_err(|reason| Error::Response {
                 url: url.to_owned(),
-                source,
+                reason,
             })
         };
         let path = self
@@ -89,7 +107,7 @@ impl Client {
         retry(async || {
             let response = self.http.get(url).send().await?;
             if response.status() == StatusCode::NOT_FOUND {
-                return Ok(b"null".to_vec());
+                return Ok(Vec::new());
             }
             Ok(response.error_for_status()?.bytes().await?.into())
         })
@@ -105,7 +123,7 @@ impl Client {
     ) -> Result<(), Error> {
         let mut attempt = 1;
         let actual = loop {
-            match self.download_once(&artifact.url, dest, progress).await {
+            match self.download_once(artifact, dest, progress).await {
                 Err(Error::Http { source, .. }) if attempt < ATTEMPTS && is_transient(&source) => {
                     backoff(attempt).await;
                     attempt += 1;
@@ -114,12 +132,13 @@ impl Client {
             }
         };
         let result = actual.and_then(|actual| {
-            if actual.eq_ignore_ascii_case(&artifact.sha256) {
+            let (Checksum::Sha1(expected) | Checksum::Sha256(expected)) = &artifact.checksum;
+            if actual.eq_ignore_ascii_case(expected) {
                 return Ok(());
             }
             Err(Error::Checksum {
                 file: artifact.file_name.clone(),
-                expected: artifact.sha256.clone(),
+                expected: expected.clone(),
                 actual,
             })
         });
@@ -131,18 +150,19 @@ impl Client {
 
     async fn download_once(
         &self,
-        url: &str,
+        artifact: &Artifact,
         dest: &Path,
         progress: &dyn Fn(u64),
     ) -> Result<String, Error> {
         let http = |source| Error::Http {
-            url: url.to_owned(),
+            url: artifact.url.clone(),
             source,
         };
-        let response = self.http.get(url).send().await.map_err(http)?;
+        let response = self.http.get(&artifact.url).send().await.map_err(http)?;
         let mut body = response.error_for_status().map_err(http)?.bytes_stream();
         let mut file = File::create(dest).map_err(Error::io(dest))?;
-        let (mut hasher, mut done) = (Sha256::new(), 0);
+        let mut hasher = Hasher::new(&artifact.checksum);
+        let mut done = 0;
         progress(0);
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(http)?;
@@ -151,7 +171,35 @@ impl Client {
             done += chunk.len() as u64;
             progress(done);
         }
-        Ok(hex(&hasher.finalize()))
+        Ok(hasher.finish())
+    }
+}
+
+enum Hasher {
+    Sha1(Sha1),
+    Sha256(Sha256),
+}
+
+impl Hasher {
+    fn new(checksum: &Checksum) -> Self {
+        match checksum {
+            Checksum::Sha1(_) => Self::Sha1(Sha1::new()),
+            Checksum::Sha256(_) => Self::Sha256(Sha256::new()),
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha1(hasher) => hasher.update(bytes),
+            Self::Sha256(hasher) => hasher.update(bytes),
+        }
+    }
+
+    fn finish(self) -> String {
+        match self {
+            Self::Sha1(hasher) => hex(&hasher.finalize()),
+            Self::Sha256(hasher) => hex(&hasher.finalize()),
+        }
     }
 }
 
@@ -192,8 +240,4 @@ fn write_atomically(path: &Path, body: &[u8]) -> std::io::Result<()> {
     fs::rename(&temporary, path).inspect_err(|_| {
         let _ = fs::remove_file(&temporary);
     })
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

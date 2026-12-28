@@ -29,15 +29,20 @@ pub fn extract(archive: &Path, name: &str, dest: &Path) -> Result<(), Error> {
 fn extract_zip(file: impl Read + Seek, dest: &Path) -> Result<(), Error> {
     let bad = |error: zip::result::ZipError| Error::Archive(error.to_string());
     let mut archive = ZipArchive::new(file).map_err(bad)?;
+    let mut links = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(bad)?;
         let name = entry.name().map_err(bad)?.to_string();
         let Some(relative) = inner_path(Path::new(&name))? else {
             continue;
         };
-        let path = dest.join(relative);
+        let path = dest.join(&relative);
         if entry.is_symlink() {
-            return Err(Error::Archive(format!("`{name}` is a link inside a zip")));
+            let mut target = String::new();
+            entry
+                .read_to_string(&mut target)
+                .map_err(|e| Error::Archive(e.to_string()))?;
+            links.push((relative, PathBuf::from(target), EntryType::Symlink));
         } else if entry.is_dir() {
             fs::create_dir_all(&path).map_err(Error::io(&path))?;
         } else {
@@ -45,7 +50,7 @@ fn extract_zip(file: impl Read + Seek, dest: &Path) -> Result<(), Error> {
             write_file(&mut entry, &path, mode)?;
         }
     }
-    Ok(())
+    create_links(dest, links)
 }
 
 fn extract_tar(reader: impl Read, dest: &Path) -> Result<(), Error> {
@@ -78,7 +83,11 @@ fn extract_tar(reader: impl Read, dest: &Path) -> Result<(), Error> {
             }
         }
     }
-    // Links are created last, so that no file is ever written through one.
+    create_links(dest, links)
+}
+
+/// Links are created last, so that no file is ever written through one.
+fn create_links(dest: &Path, links: Vec<(PathBuf, PathBuf, EntryType)>) -> Result<(), Error> {
     for (relative, target, kind) in links {
         create_link(dest, &relative, &target, kind)?;
     }
@@ -268,11 +277,16 @@ mod tests {
     #[test]
     fn rejects_links_outside_the_destination() {
         for target in ["../../evil", "/etc/passwd", "a/../../../evil"] {
-            let (_dir, result) = tar(&[Item::Link("jdk/lib/link", target)]);
-            assert!(
-                matches!(result, Err(Error::UnsafePath(_))),
-                "{target}: {result:?}"
-            );
+            let mut writer = ZipWriter::new(io::Cursor::new(Vec::new()));
+            let options = SimpleFileOptions::default();
+            writer.add_symlink("jdk/lib/link", target, options).unwrap();
+            let zip = run("a.zip", writer.finish().unwrap().get_ref());
+            for (_dir, result) in [tar(&[Item::Link("jdk/lib/link", target)]), zip] {
+                assert!(
+                    matches!(result, Err(Error::UnsafePath(_))),
+                    "{target}: {result:?}"
+                );
+            }
         }
     }
 

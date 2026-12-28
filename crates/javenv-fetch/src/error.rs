@@ -8,11 +8,8 @@ pub enum Error {
     #[error("could not download {url}")]
     Http { url: String, source: reqwest::Error },
 
-    #[error("unexpected response from {url}")]
-    Json {
-        url: String,
-        source: serde_json::Error,
-    },
+    #[error("unexpected response from {url}: {reason}")]
+    Response { url: String, reason: String },
 
     #[error(
         "{file} does not match its published checksum\n  expected {expected}\n  received {actual}"

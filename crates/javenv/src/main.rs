@@ -1,7 +1,8 @@
+mod android;
 mod java;
 mod ui;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, time::SystemTime};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -9,9 +10,9 @@ use javenv_core::{Platform, Tool};
 use javenv_env::{Home, Store};
 use javenv_fetch::Client;
 
-use crate::{java::JavaCommand, ui::Ui};
+use crate::{android::AndroidCommand, java::JavaCommand, ui::Ui};
 
-/// Manage JDK, JRE, Maven and Gradle versions per project.
+/// Manage JDK, JRE, Maven, Gradle and Android SDK versions per project.
 #[derive(Parser)]
 #[command(name = "jv", version, arg_required_else_help = true)]
 struct Cli {
@@ -37,6 +38,9 @@ enum Command {
     /// Install, list and remove JREs
     #[command(subcommand)]
     Jre(JavaCommand),
+    /// Install, list and remove Android SDK packages
+    #[command(subcommand)]
+    Android(AndroidCommand),
     /// Manage downloaded data
     #[command(subcommand)]
     Cache(CacheCommand),
@@ -89,6 +93,7 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Jdk(command) => java::run(&session, Tool::Jdk, command).await,
         Command::Jre(command) => java::run(&session, Tool::Jre, command).await,
+        Command::Android(command) => android::run(&session, command).await,
         Command::Cache(command) => cache(&session, &command),
     }
 }
@@ -106,4 +111,14 @@ fn cache(session: &Session, command: &CacheCommand) -> Result<()> {
     let freed = indicatif::HumanBytes(freed);
     session.ui.status(&format!("Freed {freed}"));
     Ok(())
+}
+
+fn warn_if_stale(session: &Session) {
+    if let Some(date) = session.client.stale_since() {
+        let age = SystemTime::now().duration_since(date).unwrap_or_default();
+        session.ui.warn(&format!(
+            "could not reach the server; using the list of versions from {} ago",
+            indicatif::HumanDuration(age)
+        ));
+    }
 }

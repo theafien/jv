@@ -4,7 +4,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use javenv_core::{Arch, JavaVersion, Libc, Os, Platform, Tool};
 use serde::Deserialize;
 
-use crate::{Artifact, Client, Error};
+use crate::{Artifact, Checksum, Client, Error};
 
 pub const VENDOR: &str = "temurin";
 pub const DEFAULT_URL: &str = "https://api.adoptium.net/v3";
@@ -13,7 +13,15 @@ pub const DEFAULT_URL: &str = "https://api.adoptium.net/v3";
 pub const KNOWN_LTS: [u32; 5] = [8, 11, 17, 21, 25];
 
 const PAGE_SIZE: usize = 20;
-const PARALLEL_REQUESTS: usize = 6;
+const PARALLEL_REQUESTS: usize = 8;
+
+/// How many releases of each line to ask for.
+#[derive(Debug, Clone, Copy)]
+pub enum Depth {
+    /// At least the newest one, with a single request.
+    Recent,
+    All,
+}
 
 #[derive(Debug, Clone)]
 pub struct Release {
@@ -61,9 +69,9 @@ impl<'a> Adoptium<'a> {
     pub async fn lines(&self) -> Result<Lines, Error> {
         let url = format!("{}/info/available_releases", self.url);
         let lines = self.client.json(&url).await?;
-        lines.ok_or_else(|| Error::Json {
+        lines.ok_or_else(|| Error::Response {
             url,
-            source: serde::de::Error::custom("the list of Java versions is missing"),
+            reason: "the list of Java versions is missing".into(),
         })
     }
 
@@ -74,6 +82,7 @@ impl<'a> Adoptium<'a> {
         tool: Tool,
         platform: Platform,
         early_access: bool,
+        depth: Depth,
     ) -> Result<Vec<Release>, Error> {
         let channels: &[&str] = if early_access { &["ga", "ea"] } else { &["ga"] };
         let requests: Vec<_> = majors
@@ -81,7 +90,7 @@ impl<'a> Adoptium<'a> {
             .flat_map(|major| channels.iter().map(move |channel| (*major, *channel)))
             .collect();
         let lists: Vec<_> = stream::iter(requests)
-            .map(|(major, channel)| self.line(major, channel, tool, platform))
+            .map(|(major, channel)| self.line(major, channel, tool, platform, depth))
             .buffer_unordered(PARALLEL_REQUESTS)
             .try_collect()
             .await?;
@@ -94,6 +103,7 @@ impl<'a> Adoptium<'a> {
         channel: &str,
         tool: Tool,
         platform: Platform,
+        depth: Depth,
     ) -> Result<Vec<Release>, Error> {
         let os = match platform.os {
             Os::Windows => "windows",
@@ -118,7 +128,7 @@ impl<'a> Adoptium<'a> {
             let is_last = found.len() < PAGE_SIZE;
             releases.extend(found.into_iter().filter_map(ApiRelease::into_release));
             // There are hundreds of early access builds; only recent ones matter.
-            if is_last || channel == "ea" {
+            if is_last || channel == "ea" || matches!(depth, Depth::Recent) {
                 break;
             }
         }
@@ -157,7 +167,7 @@ impl ApiRelease {
                 url: package.link,
                 file_name: package.name,
                 size: package.size,
-                sha256: package.checksum?,
+                checksum: Checksum::Sha256(package.checksum?),
             },
         })
     }
