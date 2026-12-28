@@ -1,0 +1,164 @@
+//! Eclipse Temurin builds, from the Adoptium API.
+
+use futures_util::{StreamExt, TryStreamExt, stream};
+use javenv_core::{Arch, JavaVersion, Libc, Os, Platform, Tool};
+use serde::Deserialize;
+
+use crate::{Artifact, Client, Error};
+
+pub const VENDOR: &str = "temurin";
+pub const DEFAULT_URL: &str = "https://api.adoptium.net/v3";
+
+/// Long-term support lines, for when the server cannot be asked.
+pub const KNOWN_LTS: [u32; 5] = [8, 11, 17, 21, 25];
+
+const PAGE_SIZE: usize = 20;
+const PARALLEL_REQUESTS: usize = 6;
+
+#[derive(Debug, Clone)]
+pub struct Release {
+    pub version: JavaVersion,
+    pub artifact: Artifact,
+}
+
+/// The Java lines that exist.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Lines {
+    #[serde(rename = "available_lts_releases")]
+    pub lts: Vec<u32>,
+    #[serde(rename = "available_releases")]
+    released: Vec<u32>,
+    #[serde(rename = "tip_version")]
+    tip: u32,
+}
+
+impl Lines {
+    /// Newest first. Lines without a stable release are included on request.
+    pub fn majors(&self, early_access: bool) -> Vec<u32> {
+        let mut majors = self.released.clone();
+        if early_access {
+            let newest = majors.iter().copied().max().unwrap_or(self.tip);
+            majors.extend(newest + 1..=self.tip);
+        }
+        majors.sort_unstable_by(|a, b| b.cmp(a));
+        majors
+    }
+}
+
+pub struct Adoptium<'a> {
+    client: &'a Client,
+    url: String,
+}
+
+impl<'a> Adoptium<'a> {
+    pub fn new(client: &'a Client, url: &str) -> Self {
+        Self {
+            client,
+            url: url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    pub async fn lines(&self) -> Result<Lines, Error> {
+        let url = format!("{}/info/available_releases", self.url);
+        let lines = self.client.json(&url).await?;
+        lines.ok_or_else(|| Error::Json {
+            url,
+            source: serde::de::Error::custom("the list of Java versions is missing"),
+        })
+    }
+
+    /// Every release of the given lines for `platform`.
+    pub async fn releases(
+        &self,
+        majors: &[u32],
+        tool: Tool,
+        platform: Platform,
+        early_access: bool,
+    ) -> Result<Vec<Release>, Error> {
+        let channels: &[&str] = if early_access { &["ga", "ea"] } else { &["ga"] };
+        let requests: Vec<_> = majors
+            .iter()
+            .flat_map(|major| channels.iter().map(move |channel| (*major, *channel)))
+            .collect();
+        let lists: Vec<_> = stream::iter(requests)
+            .map(|(major, channel)| self.line(major, channel, tool, platform))
+            .buffer_unordered(PARALLEL_REQUESTS)
+            .try_collect()
+            .await?;
+        Ok(lists.into_iter().flatten().collect())
+    }
+
+    async fn line(
+        &self,
+        major: u32,
+        channel: &str,
+        tool: Tool,
+        platform: Platform,
+    ) -> Result<Vec<Release>, Error> {
+        let os = match platform.os {
+            Os::Windows => "windows",
+            Os::Macos => "mac",
+            Os::Linux(Libc::Gnu) => "linux",
+            Os::Linux(Libc::Musl) => "alpine-linux",
+        };
+        let arch = match platform.arch {
+            Arch::X64 => "x64",
+            Arch::Aarch64 => "aarch64",
+        };
+        let mut releases = Vec::new();
+        for page in 0.. {
+            let url = format!(
+                "{}/assets/feature_releases/{major}/{channel}?architecture={arch}&heap_size=normal\
+                 &image_type={}&jvm_impl=hotspot&os={os}&page={page}&page_size={PAGE_SIZE}\
+                 &project=jdk&sort_order=DESC&vendor=eclipse",
+                self.url,
+                tool.id(),
+            );
+            let found: Vec<ApiRelease> = self.client.json(&url).await?.unwrap_or_default();
+            let is_last = found.len() < PAGE_SIZE;
+            releases.extend(found.into_iter().filter_map(ApiRelease::into_release));
+            // There are hundreds of early access builds; only recent ones matter.
+            if is_last || channel == "ea" {
+                break;
+            }
+        }
+        Ok(releases)
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    release_name: String,
+    binaries: Vec<ApiBinary>,
+}
+
+#[derive(Deserialize)]
+struct ApiBinary {
+    package: Option<ApiPackage>,
+}
+
+#[derive(Deserialize)]
+struct ApiPackage {
+    link: String,
+    name: String,
+    size: u64,
+    checksum: Option<String>,
+}
+
+impl ApiRelease {
+    /// Skips nightlies, whose names carry no version, and files that cannot be
+    /// verified.
+    fn into_release(self) -> Option<Release> {
+        let version = self.release_name.parse().ok()?;
+        let package = self.binaries.into_iter().find_map(|b| b.package)?;
+        Some(Release {
+            version,
+            artifact: Artifact {
+                url: package.link,
+                file_name: package.name,
+                size: package.size,
+                sha256: package.checksum?,
+            },
+        })
+    }
+}

@@ -143,3 +143,43 @@ fn a_rebuild_is_newer_than_the_original() {
         Some("17.0.9+9")
     );
 }
+
+#[test]
+fn ea_names_any_early_access_build() {
+    let versions = ["28+27-ea-beta", "28+29-ea-beta", "27.0.1.1+4"];
+    assert_eq!(
+        select::<JavaVersion>("28-ea", &versions).as_deref(),
+        Some("28+29-ea-beta")
+    );
+    assert_eq!(select::<JavaVersion>("27-ea", &versions), None);
+}
+
+/// Skipping a line must never hide a version that would have matched.
+#[test]
+fn accepts_the_major_of_every_match() {
+    for req in [
+        "latest",
+        "lts",
+        "21",
+        "21.0.13",
+        "8u514",
+        "1.8",
+        ">=17,<22",
+        ">21",
+        "<21",
+        ">21.0.1",
+        "<21.0.13.1",
+        "<=21.0",
+        "28-ea",
+    ] {
+        let req: VersionReq<JavaVersion> = req.parse().unwrap();
+        for version in JAVA {
+            let version: JavaVersion = version.parse().unwrap();
+            if req.matches(&version, &LTS) {
+                assert!(req.accepts_major(version.major(), &LTS), "{req} {version}");
+            }
+        }
+    }
+    let req: VersionReq<JavaVersion> = "21".parse().unwrap();
+    assert!(!req.accepts_major(17, &LTS));
+}

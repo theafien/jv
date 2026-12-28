@@ -63,6 +63,18 @@ impl Comparator {
             Op::LessEqual => ordering != Ordering::Greater,
         }
     }
+
+    fn accepts_major(&self, major: u32) -> bool {
+        let wanted = self.numbers[0];
+        let only_major = self.numbers.len() == 1;
+        match self.op {
+            Op::Equal => major == wanted,
+            Op::GreaterEqual => major >= wanted,
+            Op::LessEqual => major <= wanted,
+            Op::Greater => major > wanted || (!only_major && major == wanted),
+            Op::Less => major < wanted || (!only_major && major == wanted),
+        }
+    }
 }
 
 impl<V: Version> VersionReq<V> {
@@ -78,6 +90,22 @@ impl<V: Version> VersionReq<V> {
             Kind::Lts => lts_majors.contains(&version.major()),
             Kind::Range(comparators) => comparators.iter().all(|c| c.matches(version.numbers())),
         }
+    }
+
+    /// Whether some version of the line `major` could satisfy this requirement.
+    /// Used to avoid asking a server about lines that cannot match.
+    pub fn accepts_major(&self, major: u32, lts_majors: &[u32]) -> bool {
+        match &self.0 {
+            Kind::Exact(wanted) => wanted.major() == major,
+            Kind::Latest => true,
+            Kind::Lts => lts_majors.contains(&major),
+            Kind::Range(comparators) => comparators.iter().all(|c| c.accepts_major(major)),
+        }
+    }
+
+    /// Whether this names a pre-release, such as `28-ea`.
+    pub fn is_prerelease(&self) -> bool {
+        matches!(&self.0, Kind::Exact(version) if version.is_prerelease())
     }
 
     /// The newest of `versions` that satisfies this requirement.

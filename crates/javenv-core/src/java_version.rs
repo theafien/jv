@@ -168,8 +168,10 @@ impl Version for JavaVersion {
 
     /// Build and optional text only need to match when they were given.
     fn names(&self, candidate: &Self) -> bool {
+        // `28-ea` names any early access build, also those written `28+29-ea-beta`.
+        let any_early = self.pre.as_deref() == Some("ea") && candidate.is_prerelease();
         self.numbers == candidate.numbers
-            && self.pre == candidate.pre
+            && (self.pre == candidate.pre || any_early)
             && self.is_prerelease() == candidate.is_prerelease()
             && (self.build.is_none() || self.build == candidate.build)
             && (self.optional.is_none() || self.optional == candidate.optional)
