@@ -64,7 +64,7 @@ jv run java -version
 | `jv sync` | Instala o que está no `jv.lock` e atualiza o `.jvenv` |
 | `jv venv` | Cria ou atualiza o `.jvenv` sem criar um lock |
 | `jv which mvn` | Mostra qual programa seria executado e por quê |
-| `jv jdk install 21` | Instala uma versão; há também `list` e `uninstall` |
+| `jv jdk install 21` | Instala uma versão; há também `list` e `uninstall`; `--vendor zulu` escolhe o fornecedor |
 | `jv jre`, `jv maven`, `jv gradle`, `jv groovy` | O mesmo, para as outras ferramentas |
 | `jv android install 36` | Instala pacotes do SDK do Android, depois que você aceita as licenças |
 | `jv shims enable` | Faz `java`, `mvn` e outros seguirem a pasta em que você está |
@@ -82,6 +82,7 @@ Atenção à diferença entre `jv gradle`, que gerencia versões do Gradle, e `j
 [java]
 version = "21"      # ou "21.0.13", ">=17,<22", "lts"
 kind = "jdk"        # ou "jre"
+vendor = "temurin"  # ou "zulu", "corretto", "liberica", "graalvm"
 
 [tools]
 maven = "3.9"
@@ -152,7 +153,7 @@ Tudo fica em `%LOCALAPPDATA%\jv` no Windows e em `~/.local/share/jv` no Linux e 
 [java]
 version = "21"      # para pastas que não escolhem uma versão
 
-[mirrors]           # também: gradle, adoptium, github e android
+[mirrors]           # também: gradle, adoptium, github, foojay, azul, corretto e android
 maven = "https://nexus.example.com/repository/maven-central"
 
 [network]
@@ -166,12 +167,16 @@ Espelhos, proxy e certificados não são aceitos no `jv.toml`, para que um proje
 
 | Ferramenta | Fonte | Hash |
 |---|---|---|
-| JDK, JRE | [Eclipse Temurin](https://adoptium.net) | SHA-256 |
+| Temurin (o padrão) | [Eclipse Adoptium](https://adoptium.net) | SHA-256 |
+| Zulu | [Azul](https://www.azul.com/downloads/), localizado pelo [Foojay](https://foojay.io) | SHA-256 |
+| Corretto | [Amazon](https://aws.amazon.com/corretto/) | SHA-256 |
+| Liberica | [BellSoft](https://bell-sw.com), localizado pelo Foojay | SHA-1, o único que o Foojay tem |
+| GraalVM Community | [GitHub](https://github.com/graalvm/graalvm-ce-builds), localizado pelo Foojay | SHA-256 |
 | Maven, Groovy | [Maven Central](https://repo.maven.apache.org/maven2) | SHA-512, ou SHA-1 em versões antigas |
 | Gradle | [services.gradle.org](https://services.gradle.org) | SHA-256 |
 | SDK do Android | [Google](https://developer.android.com/studio) | SHA-1, o único publicado |
 
-Por enquanto, o Temurin é o único fornecedor de Java disponível.
+Nada é instalado sem um hash. No Corretto, só a versão mais recente de cada linha é oferecida, porque a Amazon só tem um índice dessas; uma versão que está no `jv.lock` continua podendo ser instalada depois. O GraalVM não tem JRE, e versões de acesso antecipado só vêm do Temurin.
 
 ## Desenvolvimento
 

@@ -40,7 +40,7 @@ const GRADLE: [(u32, [u32; 2]); 20] = [
 pub fn java_support(tool: Tool, version: &ToolVersion, java: u32) -> Compatibility {
     let numbers = version.numbers();
     let oldest = match tool {
-        Tool::Jdk | Tool::Jre => return Compatibility::Supported,
+        Tool::Jdk(_) | Tool::Jre(_) => return Compatibility::Supported,
         Tool::Maven => {
             // Maven 4 moved to Java 17 during its alpha versions.
             let changed: ToolVersion = "4.0.0-alpha-13".parse().expect("the version is valid");

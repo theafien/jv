@@ -10,17 +10,17 @@ use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, time::SystemTime
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use javenv_core::{JavaVersion, Platform, Tool, ToolVersion, UserConfig, read_config};
+use javenv_core::{JavaVersion, Platform, Tool, ToolVersion, UserConfig, Vendor, read_config};
 use javenv_env::{Bin, Home, Store};
-use javenv_fetch::{Client, Settings, adoptium, android as fetch_android, gradle, maven};
+use javenv_fetch::{Client, Settings, adoptium, android as fetch_android, gradle, maven, vendors};
 
 use crate::{
     android::AndroidCommand,
-    catalog::{BuildTool, Java},
+    catalog::BuildTool,
     project::{RunArgs, UseArgs, VersionOptions},
     setup::{SelfCommand, ShimsCommand},
     ui::Ui,
-    versions::VersionCommand,
+    versions::{JavaOptions, NoOptions, VersionCommand},
 };
 
 /// Manage JDK, JRE, Maven, Gradle, Groovy and Android SDK versions per project.
@@ -80,19 +80,19 @@ enum Command {
     },
     /// Install, list and remove JDKs
     #[command(subcommand)]
-    Jdk(VersionCommand<JavaVersion>),
+    Jdk(VersionCommand<JavaVersion, JavaOptions>),
     /// Install, list and remove JREs
     #[command(subcommand)]
-    Jre(VersionCommand<JavaVersion>),
+    Jre(VersionCommand<JavaVersion, JavaOptions>),
     /// Install, list and remove Maven versions
     #[command(subcommand)]
-    Maven(VersionCommand<ToolVersion>),
+    Maven(VersionCommand<ToolVersion, NoOptions>),
     /// Install, list and remove Gradle versions
     #[command(subcommand)]
-    Gradle(VersionCommand<ToolVersion>),
+    Gradle(VersionCommand<ToolVersion, NoOptions>),
     /// Install, list and remove Groovy versions
     #[command(subcommand)]
-    Groovy(VersionCommand<ToolVersion>),
+    Groovy(VersionCommand<ToolVersion, NoOptions>),
     /// Install, list and remove Android SDK packages
     #[command(subcommand)]
     Android(AndroidCommand),
@@ -192,8 +192,9 @@ fn session(global: &Global) -> Result<Session> {
 
 async fn run(cli: Cli) -> Result<()> {
     let session = &session(&cli.global)?;
-    let java = |tool, command| versions::run(session, tool, Java(tool), command);
-    let build = |tool, command| versions::run(session, tool, BuildTool(tool), command);
+    let vendor = Vendor::default();
+    let build =
+        async |tool, command| versions::run(session, &[(tool, BuildTool(tool))], command).await;
     match cli.command {
         Command::Init => project::init(session).await,
         Command::Use(args) => project::use_versions(session, &args),
@@ -209,8 +210,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Sync => project::venv(session, true).await,
         Command::Venv => project::venv(session, false).await,
         Command::Which { program, versions } => project::which(session, versions, &program),
-        Command::Jdk(command) => java(Tool::Jdk, command).await,
-        Command::Jre(command) => java(Tool::Jre, command).await,
+        Command::Jdk(command) => versions::run_java(session, Tool::Jdk(vendor), command).await,
+        Command::Jre(command) => versions::run_java(session, Tool::Jre(vendor), command).await,
         Command::Maven(command) => build(Tool::Maven, command).await,
         Command::Gradle(command) => build(Tool::Gradle, command).await,
         Command::Groovy(command) => build(Tool::Groovy, command).await,
@@ -237,6 +238,18 @@ fn settings(home: &Home, offline: bool) -> Result<Settings> {
         ("JV_MAVEN_URL", mirrors.maven, maven::URL),
         ("JV_GRADLE_URL", mirrors.gradle, gradle::URL),
         ("JV_ANDROID_URL", mirrors.android, fetch_android::URL),
+        ("JV_FOOJAY_URL", mirrors.foojay, vendors::FOOJAY_URL),
+        ("JV_AZUL_URL", mirrors.azul, vendors::AZUL_URL),
+        (
+            "JV_CORRETTO_URL",
+            mirrors.corretto.clone(),
+            vendors::CORRETTO_URL,
+        ),
+        (
+            "JV_CORRETTO_URL",
+            mirrors.corretto,
+            vendors::CORRETTO_INDEX_URL,
+        ),
     ];
     let mirrors = mirrors
         .into_iter()

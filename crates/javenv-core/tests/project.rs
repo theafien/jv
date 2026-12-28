@@ -1,6 +1,8 @@
 use std::fs;
 
-use javenv_core::{Compatibility, Origin, Overrides, Project, Tool, ToolVersion, java_support};
+use javenv_core::{
+    Compatibility, Origin, Overrides, Project, Tool, ToolVersion, Vendor, java_support,
+};
 use tempfile::TempDir;
 
 struct Folder(TempDir);
@@ -92,7 +94,7 @@ fn the_closest_project_wins() {
     ]);
     let project = folder.load();
     assert_eq!(java(&project).0, "17");
-    assert_eq!(project.java_kind, Tool::Jre);
+    assert_eq!(project.java_kind, Tool::Jre(Vendor::Temurin));
     assert_eq!(project.root.as_deref(), Some(&*folder.0.path().join("a")));
 }
 
@@ -134,12 +136,13 @@ fn reads_files_of_other_version_managers() {
         let project = Folder::new(&[(".java-version", text)]).load();
         assert_eq!(java(&project).0, expected, "{text}");
     }
-    let sdkman = "# Enable auto-env\njava=21.0.2-amzn\nmaven=3.9.6 # yes\ngradle=8.5\nkotlin=2.0";
+    let sdkman =
+        "# Enable auto-env\njava=21.0.2-sapmchn\nmaven=3.9.6 # yes\ngradle=8.5\nkotlin=2.0";
     let project = Folder::new(&[(".sdkmanrc", sdkman)]).load();
     assert_eq!(java(&project).0, "21.0.2");
     assert_eq!(tool(&project, Tool::Maven).unwrap(), "3.9.6");
     assert_eq!(tool(&project, Tool::Gradle).unwrap(), "8.5");
-    assert!(project.warnings[0].contains("`amzn`"));
+    assert!(project.warnings[0].contains("`sapmchn`"));
 }
 
 #[test]
@@ -149,7 +152,7 @@ fn explains_mistakes_in_the_file() {
         ("[java]\nversion = 'x'", "invalid Java version"),
         ("[java]\nversoin = '21'", "unknown field"),
         ("[java]\nkind = 'sdk'", "expected \"jdk\" or \"jre\""),
-        ("[java]\nvendor = 'zulu'", "only \"temurin\""),
+        ("[java]\nvendor = 'oracle'", "expected temurin, zulu"),
         ("[tools]\nmaven = 'lts'", "only available for Java"),
         ("[java", "jv.toml is not valid"),
     ] {
@@ -201,4 +204,33 @@ fn knows_which_java_runs_each_tool() {
             "{tool} {version} on {java}"
         );
     }
+}
+
+#[test]
+fn takes_the_vendor_from_where_the_version_is() {
+    let vendor = |files: &[(&str, &str)]| Folder::new(files).load().java_kind.vendor().unwrap();
+    let zulu = ("jv.toml", "[java]\nversion = '21'\nvendor = 'zulu'");
+    assert_eq!(vendor(&[zulu]), Vendor::Zulu);
+    assert_eq!(
+        vendor(&[zulu, (".sdkmanrc", "java=21.0.2-amzn")]),
+        Vendor::Zulu
+    );
+    for (suffix, expected) in [
+        ("tem", Vendor::Temurin),
+        ("zulu", Vendor::Zulu),
+        ("amzn", Vendor::Corretto),
+        ("librca", Vendor::Liberica),
+        ("graalce", Vendor::GraalVm),
+    ] {
+        let text = format!("java=21.0.2-{suffix}");
+        let user = ("user.toml", "[java]\nvendor = 'liberica'");
+        assert_eq!(vendor(&[(".sdkmanrc", &text), user]), expected);
+    }
+    assert_eq!(
+        vendor(&[(".java-version", "corretto64-17.0.9")]),
+        Vendor::Corretto
+    );
+    let user = ("user.toml", "[java]\nvendor = 'corretto'");
+    assert_eq!(vendor(&[(".java-version", "17"), user]), Vendor::Corretto);
+    assert_eq!(vendor(&[]), Vendor::Temurin);
 }

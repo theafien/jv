@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ConfigError, JavaVersion, Platform, Tool, ToolVersion, Version, VersionReq,
+    ConfigError, JavaVersion, Platform, Tool, ToolVersion, Vendor, Version, VersionReq,
     config::{read, read_config},
 };
 
@@ -25,6 +25,9 @@ pub struct Lock {
 pub struct LockedTool {
     /// As in [`Tool::id`].
     pub name: String,
+    /// Who builds this Java, if not Temurin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
     /// What the project asked for.
     pub request: String,
     pub version: String,
@@ -40,6 +43,16 @@ pub struct LockedFile {
 }
 
 impl LockedTool {
+    /// Whether this is an entry for `tool`.
+    pub fn is_for(&self, tool: Tool) -> bool {
+        self.name == tool.id() && self.vendor.as_deref() == Self::vendor_of(tool)
+    }
+
+    pub fn vendor_of(tool: Tool) -> Option<&'static str> {
+        let vendor = tool.vendor().filter(|v| *v != Vendor::default())?;
+        Some(vendor.id())
+    }
+
     /// For files that work on every platform.
     pub const ANY: &'static str = "any";
 
@@ -121,7 +134,7 @@ impl Lock {
         let text = req.to_string();
         self.tools
             .iter()
-            .filter(|entry| entry.name == tool.id() && entry.request == text)
+            .filter(|entry| entry.is_for(tool) && entry.request == text)
             .find_map(|entry| {
                 let version: V = entry.version.parse().ok()?;
                 // Which lines have long-term support is not known here, so the
@@ -142,10 +155,13 @@ impl std::fmt::Display for Lock {
         writeln!(f, "{HEADER}format = {}", self.format)?;
         let quote = |text: &str| toml_edit::Value::from(text).to_string();
         for tool in &self.tools {
+            writeln!(f, "\n[[tool]]\nname = {}", quote(&tool.name))?;
+            if let Some(vendor) = &tool.vendor {
+                writeln!(f, "vendor = {}", quote(vendor))?;
+            }
             write!(
                 f,
-                "\n[[tool]]\nname = {}\nrequest = {}\nversion = {}\n",
-                quote(&tool.name),
+                "request = {}\nversion = {}\n",
                 quote(&tool.request),
                 quote(&tool.version)
             )?;

@@ -1,37 +1,58 @@
 //! `install`, `list` and `uninstall`, which work the same for every tool.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
-use javenv_core::{ParseError, Tool, Version, VersionReq};
+use javenv_core::{JavaVersion, ParseError, Tool, Vendor, Version, VersionReq};
 use javenv_env::Installed;
-use javenv_fetch::{Artifact, adoptium::VENDOR};
+use javenv_fetch::Artifact;
 use serde_json::json;
 
 use crate::{
     Session,
-    catalog::{Available, Catalog, Query, known_lts},
+    catalog::{Available, Catalog, Java, Query, known_lts},
     project::{self, VersionOptions},
     warn_if_stale,
 };
 
 #[derive(Subcommand)]
-pub enum VersionCommand<V: Version> {
+pub enum VersionCommand<V: Version, O: Args> {
     /// Install versions
     Install {
         /// For example 21, 3.9, ">=17,<22" or latest [default: the newest version,
         /// or the newest LTS for Java]
         #[arg(value_name = "VERSION", value_parser = parse::<V>)]
         versions: Vec<VersionReq<V>>,
+        #[command(flatten)]
+        options: O,
     },
     /// List available and installed versions
-    List(ListArgs<V>),
+    List {
+        #[command(flatten)]
+        list: ListArgs<V>,
+        #[command(flatten)]
+        options: O,
+    },
     /// Remove installed versions
     Uninstall {
         #[arg(value_name = "VERSION", required = true, value_parser = parse::<V>)]
         versions: Vec<VersionReq<V>>,
+        #[command(flatten)]
+        options: O,
     },
+}
+
+/// For tools that are the same everywhere.
+#[derive(Args)]
+pub struct NoOptions {}
+
+#[derive(Args)]
+pub struct JavaOptions {
+    /// Who builds the Java: temurin, zulu, corretto, liberica or graalvm
+    /// [default: the vendor of the project, or temurin]
+    #[arg(long)]
+    vendor: Option<Vendor>,
 }
 
 #[derive(Args)]
@@ -57,26 +78,62 @@ pub fn parse<V: Version>(text: &str) -> Result<VersionReq<V>, ParseError> {
     text.parse()
 }
 
-pub async fn run<C: Catalog>(
+/// Runs a command for JDKs or JREs. Without `--vendor`, commands about what is
+/// installed consider all vendors.
+pub async fn run_java(
     session: &Session,
-    tool: Tool,
-    catalog: C,
-    command: VersionCommand<C::Version>,
+    kind: Tool,
+    command: VersionCommand<JavaVersion, JavaOptions>,
+) -> Result<()> {
+    let (options, any) = match &command {
+        VersionCommand::Install { options, .. } => (options, false),
+        VersionCommand::List { list, options } => (options, list.installed),
+        VersionCommand::Uninstall { options, .. } => (options, true),
+    };
+    let vendors = match options.vendor {
+        Some(vendor) => vec![vendor],
+        None if any => Vendor::ALL.to_vec(),
+        None => {
+            let project = project::load(session, VersionOptions::default()).ok();
+            let vendor = project.and_then(|project| project.java_kind.vendor());
+            vec![vendor.unwrap_or_default()]
+        }
+    };
+    let catalogs = vendors.into_iter().map(|vendor| {
+        let tool = kind.with_vendor(vendor);
+        (tool, Java(tool))
+    });
+    run(session, &catalogs.collect::<Vec<_>>(), command).await
+}
+
+pub async fn run<C: Catalog, O: Args>(
+    session: &Session,
+    catalogs: &[(Tool, C)],
+    command: VersionCommand<C::Version, O>,
 ) -> Result<()> {
     match command {
-        VersionCommand::Install { mut versions } => {
+        VersionCommand::Install { mut versions, .. } => {
             if versions.is_empty() {
                 versions.push(C::DEFAULT.parse()?);
             }
             for version in &versions {
-                install(session, tool, &catalog, version).await?;
+                for (tool, catalog) in catalogs {
+                    install(session, *tool, catalog, version).await?;
+                }
             }
             Ok(())
         }
-        VersionCommand::List(args) => list(session, tool, &catalog, &args).await,
-        VersionCommand::Uninstall { versions } => {
+        VersionCommand::List { list: args, .. } => {
+            let mut rows = Vec::new();
+            for (tool, catalog) in catalogs {
+                rows.extend(list(session, *tool, catalog, &args).await?);
+            }
+            print(session, catalogs[0].0, &rows, args.json)
+        }
+        VersionCommand::Uninstall { versions, .. } => {
+            let tools: Vec<_> = catalogs.iter().map(|(tool, _)| *tool).collect();
             for version in &versions {
-                uninstall(session, tool, version)?;
+                uninstall(session, &tools, version)?;
             }
             Ok(())
         }
@@ -140,26 +197,89 @@ pub async fn install_file(
     Ok(())
 }
 
-fn uninstall<V: Version>(session: &Session, tool: Tool, req: &VersionReq<V>) -> Result<()> {
-    let mut matching = session.store.installed::<V>(tool)?;
-    let lts = known_lts(tool);
-    matching.retain(|i| req.matches(&i.version, &lts));
+fn uninstall<V: Version>(session: &Session, tools: &[Tool], req: &VersionReq<V>) -> Result<()> {
+    let mut matching = Vec::new();
+    for tool in tools {
+        let lts = known_lts(*tool);
+        let installed = session.store.installed::<V>(*tool)?.into_iter();
+        let installed = installed.filter(|i| req.matches(&i.version, &lts));
+        matching.extend(installed.map(|i| (*tool, i)));
+    }
     match matching.as_slice() {
-        [] => bail!("no installed {tool} matches {req}"),
-        [installed] => {
-            session.store.uninstall(tool, installed, &session.ui)?;
+        [] => bail!("no installed {} matches {req}", tools[0]),
+        [(tool, installed)] => {
+            session.store.uninstall(*tool, installed, &session.ui)?;
             let version = &installed.version;
             session.ui.status(&format!("Removed {tool} {version}"));
             Ok(())
         }
-        several => {
-            let versions: Vec<_> = several.iter().map(|i| i.version.to_string()).collect();
+        [(first, _), ..] => {
+            let names = matching.iter().map(|(tool, i)| match tool.vendor() {
+                Some(vendor) if matching.iter().any(|(t, _)| t != first) => {
+                    format!("{} --vendor {}", i.version, vendor.id())
+                }
+                _ => i.version.to_string(),
+            });
             bail!(
-                "{req} matches more than one installed {tool}; choose one of: {}",
-                versions.join(", ")
+                "{req} matches more than one installed {}; choose one of: {}",
+                tools[0],
+                names.collect::<Vec<_>>().join(", ")
             )
         }
     }
+}
+
+/// A version in the output of `list`.
+struct Row {
+    version: String,
+    is_prerelease: bool,
+    vendor: Option<Vendor>,
+    is_lts: bool,
+    path: Option<PathBuf>,
+    /// Who chose it for this folder.
+    in_use: Option<String>,
+}
+
+fn print(session: &Session, tool: Tool, rows: &[Row], json: bool) -> Result<()> {
+    if json {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let mut value = json!({
+                    "version": row.version,
+                    "prerelease": row.is_prerelease,
+                    "installed": row.path.is_some(),
+                    "path": row.path,
+                    "in_use": row.in_use,
+                });
+                if let Some(vendor) = row.vendor {
+                    value["vendor"] = json!(vendor.id());
+                    value["lts"] = json!(row.is_lts);
+                }
+                value
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        session.ui.status(&format!("No {tool} found"));
+    }
+    for row in rows {
+        let path = row.path.as_ref();
+        let mut place = path.map_or("-".into(), |path| path.display().to_string());
+        if let Some(origin) = &row.in_use {
+            place += &format!(" (in use, chosen by {origin})");
+        }
+        let version = &row.version;
+        if let Some(vendor) = row.vendor {
+            let label = if row.is_lts { "lts" } else { "" };
+            println!("{version:<22} {:<8} {label:<4} {place}", vendor.id());
+        } else {
+            println!("{version:<22} {place}");
+        }
+    }
+    Ok(())
 }
 
 async fn list<C: Catalog>(
@@ -167,7 +287,7 @@ async fn list<C: Catalog>(
     tool: Tool,
     catalog: &C,
     args: &ListArgs<C::Version>,
-) -> Result<()> {
+) -> Result<Vec<Row>> {
     let installed = session.store.installed::<C::Version>(tool)?;
     let req = args.version.as_ref();
     let pre = args.pre || req.is_some_and(VersionReq::is_prerelease);
@@ -235,44 +355,13 @@ async fn list<C: Catalog>(
         Some(origin.as_str())
     };
 
-    if args.json {
-        let rows: Vec<_> = rows
-            .iter()
-            .rev()
-            .map(|(version, installed)| {
-                let mut row = json!({
-                    "version": version.to_string(),
-                    "prerelease": version.is_prerelease(),
-                    "installed": installed.is_some(),
-                    "path": installed.map(|i| &i.path),
-                    "in_use": origin(version),
-                });
-                if tool.is_java() {
-                    row["vendor"] = json!(VENDOR);
-                    row["lts"] = json!(lts.contains(&version.major()));
-                }
-                row
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&rows)?);
-        return Ok(());
-    }
-    if rows.is_empty() {
-        session.ui.status(&format!("No {tool} found"));
-    }
-    for (version, installed) in rows.iter().rev() {
-        let mut place = installed.map_or("-".into(), |i| i.path.display().to_string());
-        if let Some(origin) = origin(version) {
-            place += &format!(" (in use, chosen by {origin})");
-        }
-        let version_text = version.to_string();
-        if tool.is_java() {
-            let is_lts = lts.contains(&version.major());
-            let label = if is_lts { "lts" } else { "" };
-            println!("{version_text:<22} {label:<4} {place}");
-        } else {
-            println!("{version_text:<22} {place}");
-        }
-    }
-    Ok(())
+    let rows = rows.iter().rev().map(|(version, installed)| Row {
+        version: version.to_string(),
+        is_prerelease: version.is_prerelease(),
+        vendor: tool.vendor(),
+        is_lts: lts.contains(&version.major()),
+        path: installed.map(|i| i.path.clone()),
+        in_use: origin(version).map(str::to_owned),
+    });
+    Ok(rows.collect())
 }

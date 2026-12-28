@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use javenv_core::{
     Choice, Compatibility, Config, JavaVersion, Lock, Origin, Overrides, Project, Tool,
-    ToolVersion, UserConfig, Version, VersionReq, java_support, read_config,
+    ToolVersion, UserConfig, Vendor, Version, VersionReq, java_support, read_config,
 };
 use javenv_env::{AndroidSdk, Bin, Environment, Installed, Venv, find_program};
 use javenv_fetch::adoptium::KNOWN_LTS;
@@ -68,8 +68,11 @@ impl RunArgs {
 #[derive(Args)]
 pub struct UseArgs {
     /// Such as jdk@21, jre@21, maven@3.9, gradle@9 or groovy@6
-    #[arg(required = true, value_name = "TOOL@VERSION")]
+    #[arg(required_unless_present = "vendor", value_name = "TOOL@VERSION")]
     tools: Vec<String>,
+    /// Who builds the Java: temurin, zulu, corretto, liberica or graalvm
+    #[arg(long)]
+    vendor: Option<Vendor>,
     /// Choose versions for every folder that has none of its own
     #[arg(long)]
     global: bool,
@@ -312,11 +315,24 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
     {
         let mut runner = ready.java.version.clone();
         if let Some(req) = project.runtime(tool) {
-            let java = ensure(session, lock, Tool::Jdk, &Java(Tool::Jdk), req).await?;
+            let java = ensure(
+                session,
+                lock,
+                project.runtime_kind(),
+                &Java(project.runtime_kind()),
+                req,
+            )
+            .await?;
             if java.path != ready.java.path {
-                extra = toolchain(session, tool, &installed.version, &ready.java)?;
+                extra = toolchain(
+                    session,
+                    tool,
+                    &installed.version,
+                    &ready.java,
+                    project.java_kind.vendor().unwrap_or_default(),
+                )?;
                 environment = Environment::default();
-                environment.add(Tool::Jdk, java.path);
+                environment.add(project.runtime_kind(), java.path);
                 for (tool, installed) in &ready.tools {
                     environment.add(*tool, installed.path.clone());
                 }
@@ -328,7 +344,7 @@ pub async fn run(session: &Session, args: RunArgs) -> Result<()> {
             Some((_, message)) => warn(&message),
             None => {}
         }
-        if project.java_kind == Tool::Jre && tool != Tool::Groovy && extra.is_empty() {
+        if matches!(project.java_kind, Tool::Jre(_)) && tool != Tool::Groovy && extra.is_empty() {
             warn(&format!(
                 "{tool} cannot compile with a JRE; use `jv use jdk@{}`",
                 ready.java.version.major()
@@ -385,6 +401,7 @@ fn toolchain(
     tool: Tool,
     version: &ToolVersion,
     java: &Installed<JavaVersion>,
+    vendor: Vendor,
 ) -> Result<Vec<OsString>> {
     let home = java
         .path
@@ -401,13 +418,14 @@ fn toolchain(
             let text = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<toolchains>\n  <toolchain>\n    \
                  <type>jdk</type>\n    <provides>\n      <version>{}</version>\n      \
-                 <vendor>temurin</vendor>\n    </provides>\n    <configuration>\n      \
+                 <vendor>{}</vendor>\n    </provides>\n    <configuration>\n      \
                  <jdkHome>{}</jdkHome>\n    </configuration>\n  </toolchain>\n</toolchains>\n",
                 java.version.major(),
+                vendor.id(),
                 escape(home),
             );
             let dir = session.home.cache().join("toolchains");
-            let path = dir.join(format!("{}.xml", java.version));
+            let path = dir.join(format!("{}-{}.xml", vendor.id(), java.version));
             fs::create_dir_all(&dir)
                 .and_then(|()| fs::write(&path, text))
                 .with_context(|| format!("could not write {}", path.display()))?;
@@ -547,7 +565,14 @@ pub async fn venv(session: &Session, create_lock: bool) -> Result<()> {
     let ready = prepare(session, &project, lock, None).await?;
     for (tool, installed) in &ready.tools {
         if let Some(req) = project.runtime(*tool) {
-            ensure(session, lock, Tool::Jdk, &Java(Tool::Jdk), req).await?;
+            ensure(
+                session,
+                lock,
+                project.runtime_kind(),
+                &Java(project.runtime_kind()),
+                req,
+            )
+            .await?;
         }
         // Activating uses one Java for everything, whatever the runtime says.
         if let Some((_, message)) = problem(&project, *tool, installed, &ready.java.version) {
@@ -692,6 +717,9 @@ pub fn use_versions(session: &Session, args: &UseArgs) -> Result<()> {
             }
             _ => bail!("unknown tool `{name}`; use jdk, jre, maven, gradle or groovy"),
         }
+    }
+    if let Some(vendor) = args.vendor {
+        set(&mut document, "java", "vendor", vendor.id());
     }
     save(&path, &document)?;
     session.ui.status(&format!("Updated {}", path.display()));

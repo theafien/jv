@@ -128,6 +128,8 @@ fn create_link(target: &Path, link: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use javenv_core::Vendor;
+
     use super::*;
 
     fn home(dir: &Path, name: &str) -> PathBuf {
@@ -152,14 +154,15 @@ mod tests {
         let [java, other, maven] = ["a", "b", "c"].map(|name| home(dir, name));
         let venv = Venv::new(dir);
         assert!(!venv.exists());
-        let first = environment(&[(Tool::Jdk, &java), (Tool::Maven, &maven)]);
+        let first = environment(&[(Tool::Jdk(Vendor::Temurin), &java), (Tool::Maven, &maven)]);
         venv.update(&first).unwrap();
         venv.update(&first).unwrap();
         assert!(venv.exists());
         assert!(venv.path().join("java/bin/a").is_file());
         assert!(venv.path().join("maven/bin/c").is_file());
 
-        venv.update(&environment(&[(Tool::Jre, &other)])).unwrap();
+        venv.update(&environment(&[(Tool::Jre(Vendor::Temurin), &other)]))
+            .unwrap();
         assert!(venv.path().join("java/bin/b").is_file());
         assert!(!venv.path().join("maven").exists());
         // The installations themselves are never touched.
@@ -167,7 +170,8 @@ mod tests {
 
         // Also when the version was uninstalled and the link leads nowhere.
         fs::remove_dir_all(&other).unwrap();
-        venv.update(&environment(&[(Tool::Jdk, &java)])).unwrap();
+        venv.update(&environment(&[(Tool::Jdk(Vendor::Temurin), &java)]))
+            .unwrap();
         assert!(venv.path().join("java/bin/a").is_file());
     }
 
@@ -190,7 +194,10 @@ mod tests {
         venv.update(&Environment::default()).unwrap();
         fs::create_dir(venv.path().join("java")).unwrap();
         fs::write(venv.path().join("java/important"), "").unwrap();
-        assert!(venv.update(&environment(&[(Tool::Jdk, &java)])).is_err());
+        assert!(
+            venv.update(&environment(&[(Tool::Jdk(Vendor::Temurin), &java)]))
+                .is_err()
+        );
         assert!(venv.path().join("java/important").is_file());
     }
 }

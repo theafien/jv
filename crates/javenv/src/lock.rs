@@ -72,7 +72,15 @@ pub async fn run(session: &Session, project: &mut Project, upgrade: bool) -> Res
     let lock = update(session, project, true).await?;
     for tool in lock.iter().flat_map(|lock| &lock.tools) {
         let (name, request) = (&tool.name, &tool.request);
-        println!("{:<22} {}", format!("{name}@{request}"), tool.version);
+        let vendor = tool
+            .vendor
+            .as_ref()
+            .map_or(String::new(), |v| format!(" ({v})"));
+        println!(
+            "{:<22} {}{vendor}",
+            format!("{name}@{request}"),
+            tool.version
+        );
     }
     Ok(())
 }
@@ -129,6 +137,7 @@ async fn entry<C: Catalog>(
     };
     Ok(LockedTool {
         name: tool.id().to_owned(),
+        vendor: LockedTool::vendor_of(tool).map(str::to_owned),
         request: req.to_string(),
         version: version.to_string(),
         files: files
@@ -170,7 +179,7 @@ pub fn find<C: Catalog>(
     }
     let entries = lock.iter().flat_map(|lock| &lock.tools);
     let mut entries = entries
-        .filter(|entry| entry.name == tool.id())
+        .filter(|entry| entry.is_for(tool))
         .filter_map(|entry| {
             let version: C::Version = entry.version.parse().ok()?;
             req.matches(&version, &[]).then_some((entry, version))

@@ -6,7 +6,6 @@ use serde::Deserialize;
 
 use crate::{Artifact, Checksum, Client, Error};
 
-pub const VENDOR: &str = "temurin";
 pub const URL: &str = "https://api.adoptium.net/v3";
 
 /// Long-term support lines, for when the server cannot be asked.

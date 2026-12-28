@@ -10,6 +10,7 @@ mod error;
 pub mod gradle;
 pub mod jv;
 pub mod maven;
+pub mod vendors;
 
 pub use archive::extract;
 pub use client::{Client, Settings};

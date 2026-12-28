@@ -17,7 +17,7 @@ pub struct Environment {
 /// The variable that tells programs where a tool is.
 pub(crate) fn variable(tool: Tool) -> &'static str {
     match tool {
-        Tool::Jdk | Tool::Jre => "JAVA_HOME",
+        Tool::Jdk(_) | Tool::Jre(_) => "JAVA_HOME",
         Tool::Maven => "MAVEN_HOME",
         Tool::Gradle => "GRADLE_HOME",
         Tool::Groovy => "GROOVY_HOME",

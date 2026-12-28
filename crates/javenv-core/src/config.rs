@@ -8,7 +8,7 @@ use serde::{
     de::{DeserializeOwned, Error as _},
 };
 
-use crate::{JavaVersion, Tool, ToolVersion, Version, VersionReq};
+use crate::{JavaVersion, Tool, ToolVersion, Vendor, Version, VersionReq};
 
 /// The contents of `jv.toml`.
 #[derive(Debug, Default, Deserialize)]
@@ -38,6 +38,10 @@ pub struct Mirrors {
     pub maven: Option<String>,
     pub gradle: Option<String>,
     pub android: Option<String>,
+    pub foojay: Option<String>,
+    pub azul: Option<String>,
+    /// For both the files and their index.
+    pub corretto: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -53,9 +57,10 @@ pub struct Network {
 pub struct Java {
     pub version: Option<VersionReq<JavaVersion>>,
     #[serde(deserialize_with = "kind")]
+    /// With any vendor.
     pub kind: Option<Tool>,
     #[serde(deserialize_with = "vendor")]
-    vendor: (),
+    pub vendor: Option<Vendor>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,18 +124,15 @@ impl<'de, V: Version> Deserialize<'de> for VersionReq<V> {
 
 fn kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Tool>, D::Error> {
     match String::deserialize(deserializer)?.as_str() {
-        "jdk" => Ok(Some(Tool::Jdk)),
-        "jre" => Ok(Some(Tool::Jre)),
+        "jdk" => Ok(Some(Tool::Jdk(Vendor::default()))),
+        "jre" => Ok(Some(Tool::Jre(Vendor::default()))),
         _ => Err(D::Error::custom("expected \"jdk\" or \"jre\"")),
     }
 }
 
-/// Only accepted so that files stay valid when there are more vendors.
-fn vendor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-    if String::deserialize(deserializer)? == "temurin" {
-        return Ok(());
-    }
-    Err(D::Error::custom("only \"temurin\" is supported for now"))
+fn vendor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vendor>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    text.parse().map(Some).map_err(D::Error::custom)
 }
 
 impl Runtime {
@@ -139,7 +141,7 @@ impl Runtime {
             Tool::Maven => self.maven.as_ref(),
             Tool::Gradle => self.gradle.as_ref(),
             Tool::Groovy => self.groovy.as_ref(),
-            Tool::Jdk | Tool::Jre => None,
+            Tool::Jdk(_) | Tool::Jre(_) => None,
         }
     }
 
@@ -148,7 +150,7 @@ impl Runtime {
             Tool::Maven => self.maven.as_mut(),
             Tool::Gradle => self.gradle.as_mut(),
             Tool::Groovy => self.groovy.as_mut(),
-            Tool::Jdk | Tool::Jre => None,
+            Tool::Jdk(_) | Tool::Jre(_) => None,
         }
     }
 }

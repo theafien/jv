@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use futures_util::future::try_join_all;
 use javenv_core::{
-    Choice, JavaVersion, LockedTool, Platform, Project, Tool, ToolVersion, Version, VersionReq,
+    Choice, JavaVersion, LockedTool, Platform, Project, Tool, ToolVersion, Vendor, Version,
+    VersionReq,
 };
 use javenv_fetch::{
     Artifact,
     adoptium::{self, Adoptium, Depth, KNOWN_LTS},
-    gradle, maven,
+    gradle, maven, vendors,
 };
 
 use crate::Session;
@@ -78,6 +79,11 @@ pub trait Catalog {
 pub struct Java(pub Tool);
 
 impl Java {
+    /// Whether this comes from the source with all details, and not from [`vendors`].
+    fn is_temurin(&self) -> bool {
+        self.0.vendor() == Some(Vendor::Temurin)
+    }
+
     fn api(session: &Session) -> Adoptium<'_> {
         Adoptium::new(&session.client)
     }
@@ -103,6 +109,13 @@ impl Catalog for Java {
         session: &Session,
         query: &Query<'_, JavaVersion>,
     ) -> Result<Available<JavaVersion>> {
+        if !self.is_temurin() {
+            let releases = vendors::releases(&session.client, self.0, session.platform).await?;
+            return Ok(Available {
+                versions: releases.into_iter().map(|r| r.version).collect(),
+                lts: KNOWN_LTS.to_vec(),
+            });
+        }
         let api = Self::api(session);
         let lines = api.lines().await?;
         let mut majors = lines.majors(query.pre);
@@ -125,6 +138,17 @@ impl Catalog for Java {
         session: &Session,
         req: &VersionReq<JavaVersion>,
     ) -> Result<Option<(JavaVersion, Artifact)>> {
+        if !self.is_temurin() {
+            let releases = vendors::releases(&session.client, self.0, session.platform).await?;
+            let matching = releases
+                .into_iter()
+                .filter(|r| req.matches(&r.version, &KNOWN_LTS));
+            let Some(release) = matching.max_by(|a, b| a.version.cmp(&b.version)) else {
+                return Ok(None);
+            };
+            let artifact = release.artifact(&session.client).await?;
+            return Ok(Some((release.version, artifact)));
+        }
         let api = Self::api(session);
         let lines = api.lines().await?;
         let pre = req.is_prerelease();
@@ -154,6 +178,19 @@ impl Catalog for Java {
         let Some((version, _)) = self.newest(session, req).await? else {
             return Ok(None);
         };
+        if !self.is_temurin() {
+            let client = &session.client;
+            let platforms = Platform::all().map(async |platform| {
+                let releases = vendors::releases(client, self.0, platform).await?;
+                let Some(release) = releases.into_iter().find(|r| r.version == version) else {
+                    return Ok(None);
+                };
+                let artifact = release.artifact(client).await?;
+                Ok::<_, javenv_fetch::Error>(Some((platform.to_string(), artifact)))
+            });
+            let files = try_join_all(platforms).await?;
+            return Ok(Some((version, files.into_iter().flatten().collect())));
+        }
         let api = Self::api(session);
         let (majors, pre) = ([version.major()], version.is_prerelease());
         let platforms = Platform::all().map(async |platform| {
@@ -167,7 +204,11 @@ impl Catalog for Java {
     }
 
     fn is_official(&self, version: &JavaVersion, url: &str) -> bool {
-        adoptium::is_official(version, url)
+        if self.is_temurin() {
+            adoptium::is_official(version, url)
+        } else {
+            vendors::is_official(self.0, version, url)
+        }
     }
 
     async fn advice(
@@ -175,8 +216,16 @@ impl Catalog for Java {
         session: &Session,
         req: &VersionReq<JavaVersion>,
     ) -> Result<Option<String>> {
-        let has_jdk = self.0 == Tool::Jre && Self(Tool::Jdk).newest(session, req).await?.is_some();
-        Ok(has_jdk.then(|| format!("but there is a JDK: run `jv jdk install \"{req}\"`")))
+        let Tool::Jre(vendor) = self.0 else {
+            return Ok(None);
+        };
+        let jdk = Self(Tool::Jdk(vendor)).newest(session, req).await?;
+        let option = if vendor == Vendor::default() {
+            String::new()
+        } else {
+            format!(" --vendor {}", vendor.id())
+        };
+        Ok(jdk.map(|_| format!("but there is a JDK: run `jv jdk install \"{req}\"{option}`")))
     }
 }
 

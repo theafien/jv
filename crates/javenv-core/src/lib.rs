@@ -19,7 +19,7 @@ pub use java_version::JavaVersion;
 pub use lock::{Lock, LockedFile, LockedTool, Request};
 pub use platform::{Arch, Libc, Os, Platform};
 pub use project::{Choice, Origin, Overrides, Project};
-pub use tool::Tool;
+pub use tool::{Tool, Vendor};
 pub use tool_version::ToolVersion;
 pub use version::Version;
 pub use version_req::VersionReq;

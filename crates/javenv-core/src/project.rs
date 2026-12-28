@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    Config, ConfigError, JavaVersion, ParseError, Tool, ToolVersion, Version, VersionReq,
+    Config, ConfigError, JavaVersion, ParseError, Tool, ToolVersion, Vendor, Version, VersionReq,
     config::{Runtime, UserConfig, read, read_config},
     lock::{Lock, Request},
 };
@@ -51,7 +51,7 @@ pub struct Project {
     /// The folder with `jv.toml`, if there is one.
     pub root: Option<PathBuf>,
     pub java: Option<Choice<JavaVersion>>,
-    /// [`Tool::Jdk`] or [`Tool::Jre`].
+    /// [`Tool::Jdk`] or [`Tool::Jre`], from the chosen vendor.
     pub java_kind: Tool,
     maven: Option<Choice<ToolVersion>>,
     gradle: Option<Choice<ToolVersion>>,
@@ -92,6 +92,7 @@ impl Project {
             wrapper(dir, "gradle/wrapper/gradle-wrapper.properties", "gradle-")?,
         ];
 
+        let others_vendor = others.vendor;
         let project = file.clone().unwrap_or_default();
         let java = [
             given_on_command_line(overrides.java),
@@ -151,10 +152,20 @@ impl Project {
             None,
             user.tools.groovy,
         )?;
+        let java = java.into_iter().flatten().next();
+        let kind = config.java.kind.or(user.java.kind);
+        let kind = kind.unwrap_or(Tool::Jdk(Vendor::default()));
+        // Files such as .sdkmanrc name the vendor next to the version.
+        let vendor = others_vendor
+            .filter(|(_, origin)| java.as_ref().is_some_and(|java| java.origin == *origin))
+            .map(|(vendor, _)| vendor)
+            .or(config.java.vendor)
+            .or(user.java.vendor)
+            .unwrap_or_default();
         Ok(Self {
             root: file.and_then(|path| path.parent().map(Path::to_owned)),
-            java: java.into_iter().flatten().next(),
-            java_kind: config.java.kind.or(user.java.kind).unwrap_or(Tool::Jdk),
+            java,
+            java_kind: kind.with_vendor(vendor),
             maven,
             gradle,
             groovy,
@@ -171,7 +182,7 @@ impl Project {
             Tool::Maven => self.maven.as_ref(),
             Tool::Gradle => self.gradle.as_ref(),
             Tool::Groovy => self.groovy.as_ref(),
-            Tool::Jdk | Tool::Jre => None,
+            Tool::Jdk(_) | Tool::Jre(_) => None,
         }
     }
 
@@ -180,6 +191,11 @@ impl Project {
         self.runtime
             .get(tool)
             .or_else(|| self.user_runtime.get(tool))
+    }
+
+    /// What runs tools that do not use the Java of the project: always a JDK.
+    pub fn runtime_kind(&self) -> Tool {
+        Tool::Jdk(self.java_kind.vendor().unwrap_or_default())
     }
 
     /// Whether everyone who works on the project makes this choice.
@@ -196,7 +212,7 @@ impl Project {
             let choice = self.tool(tool).filter(|c| self.is_shared(&c.origin));
             requests.extend(choice.map(|c| Request::Tool(tool, c.req.clone())));
             let runtime = self.runtime.get(tool);
-            requests.extend(runtime.map(|req| Request::Java(Tool::Jdk, req.clone())));
+            requests.extend(runtime.map(|req| Request::Java(self.runtime_kind(), req.clone())));
         }
         requests.sort_by_key(|r| (r.tool().id(), r.text()));
         requests.dedup_by_key(|r| (r.tool().id(), r.text()));
@@ -205,6 +221,7 @@ impl Project {
 
     /// Uses the exact versions in `lock` for the choices that it covers.
     pub fn apply(&mut self, lock: &Lock) {
+        let kind = self.runtime_kind();
         if let Some(choice) = self.java.as_ref().filter(|c| self.is_shared(&c.origin))
             && let Some(version) = lock.version(self.java_kind, &choice.req)
         {
@@ -221,7 +238,7 @@ impl Project {
                 *self.tool_mut(tool) = Some(Choice { req, origin });
             }
             if let Some(req) = self.runtime.get_mut(tool)
-                && let Some(version) = lock.version(Tool::Jdk, req)
+                && let Some(version) = lock.version(kind, req)
             {
                 *req = VersionReq::exact(version);
             }
@@ -279,6 +296,7 @@ fn invalid(path: &Path, error: ParseError) -> ConfigError {
 #[derive(Default)]
 struct Others {
     java: Option<Choice<JavaVersion>>,
+    vendor: Option<(Vendor, Origin)>,
     maven: Option<Choice<ToolVersion>>,
     gradle: Option<Choice<ToolVersion>>,
     groovy: Option<Choice<ToolVersion>>,
@@ -300,12 +318,22 @@ impl Others {
                     "java" => {
                         // Such as `21.0.2-tem`.
                         let (version, vendor) = value.rsplit_once('-').unwrap_or((value, "tem"));
-                        if vendor != "tem" {
+                        let known = match vendor {
+                            "tem" => Some(Vendor::Temurin),
+                            "zulu" => Some(Vendor::Zulu),
+                            "amzn" => Some(Vendor::Corretto),
+                            "librca" => Some(Vendor::Liberica),
+                            "graalce" => Some(Vendor::GraalVm),
+                            _ => None,
+                        };
+                        if known.is_none() {
                             warnings.push(format!(
                                 "{} asks for the vendor `{vendor}`; using Temurin instead",
                                 path.display()
                             ));
                         }
+                        let origin = Origin::File(path.clone());
+                        found.vendor = Some((known.unwrap_or_default(), origin));
                         found.java = Some(parse(version, &path)?);
                     }
                     "maven" => found.maven = Some(parse(value, &path)?),
@@ -324,7 +352,12 @@ impl Others {
         {
             // jenv may put a vendor first, such as `temurin64-21.0.2`.
             let version = match line.split_once('-') {
-                Some((vendor, rest)) if vendor.starts_with(|c: char| c.is_alphabetic()) => rest,
+                Some((name, rest)) if name.starts_with(|c: char| c.is_alphabetic()) => {
+                    let name = name.trim_end_matches("64");
+                    let vendor = Vendor::ALL.into_iter().find(|v| v.id() == name);
+                    found.vendor = vendor.map(|v| (v, Origin::File(path.clone())));
+                    rest
+                }
                 _ => line,
             };
             found.java = Some(parse(version, &path)?);

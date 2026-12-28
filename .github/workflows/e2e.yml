@@ -51,3 +51,30 @@ jobs:
           source .jvenv/bin/activate
           java -version 2>&1 | grep -F 21.0.13.1
           mvn -version | grep -F 3.9.16
+
+  vendors:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p javenv
+      - run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - name: Install and run a JDK from each vendor
+        run: |
+          cd "$(mktemp -d)"
+          for vendor in temurin zulu corretto liberica graalvm; do
+            echo "== $vendor"
+            jv use jdk@21 --vendor "$vendor"
+            jv run javac -version
+            jv run java -version
+          done
+          test "$(jv jdk list --installed | wc -l)" = 5

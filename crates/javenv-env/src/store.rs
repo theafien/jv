@@ -4,7 +4,7 @@ use std::{
 };
 
 use javenv_core::{Platform, Tool, Version};
-use javenv_fetch::{Artifact, Client, adoptium};
+use javenv_fetch::{Artifact, Client};
 
 use crate::{
     Error, Home, Reporter,
@@ -38,17 +38,16 @@ impl Store {
 
     /// The name of the folder for a version.
     fn name(&self, tool: Tool, version: &impl Version) -> String {
-        if tool.is_java() {
-            format!("{}-{version}-{}", adoptium::VENDOR, self.platform)
-        } else {
-            version.to_string()
+        match tool.vendor() {
+            Some(vendor) => format!("{}-{version}-{}", vendor.id(), self.platform),
+            None => version.to_string(),
         }
     }
 
     /// The opposite of [`Self::name`].
     fn version<V: Version>(&self, tool: Tool, name: &str) -> Option<V> {
-        if tool.is_java() {
-            name.strip_prefix(adoptium::VENDOR)?
+        if let Some(vendor) = tool.vendor() {
+            name.strip_prefix(vendor.id())?
                 .strip_prefix('-')?
                 .strip_suffix(&format!("-{}", self.platform))?
                 .parse()
@@ -170,14 +169,19 @@ impl Store {
 /// Finds a working installation in `dir`. On macOS, Java is inside a bundle.
 fn tool_home(dir: &Path, tool: Tool) -> Option<PathBuf> {
     let program = match tool {
-        Tool::Jdk => format!("javac{}", std::env::consts::EXE_SUFFIX),
-        Tool::Jre => format!("java{}", std::env::consts::EXE_SUFFIX),
+        Tool::Jdk(_) => format!("javac{}", std::env::consts::EXE_SUFFIX),
+        Tool::Jre(_) => format!("java{}", std::env::consts::EXE_SUFFIX),
         // These scripts are there on every system, next to those for Windows.
         Tool::Maven => "mvn".to_owned(),
         Tool::Gradle => "gradle".to_owned(),
         Tool::Groovy => "groovy".to_owned(),
     };
-    [dir.join("Contents/Home"), dir.to_owned()]
-        .into_iter()
-        .find(|home| home.join("bin").join(&program).is_file())
+    let works = |home: &PathBuf| home.join("bin").join(&program).is_file();
+    let usual = [dir.join("Contents/Home"), dir.to_owned()];
+    usual.into_iter().find(works).or_else(|| {
+        // Some vendors have one more folder, such as `zulu-21.jdk`.
+        let bundles = fs::read_dir(dir).ok()?.flatten();
+        let mut homes = bundles.map(|entry| entry.path().join("Contents/Home"));
+        homes.find(works)
+    })
 }
