@@ -4,6 +4,7 @@ description = "Version, requirement and platform types used by jv"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

@@ -6,7 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/theafien/jv"
-# Remove once a license has been chosen and the first release is ready.
+license = "MIT OR Apache-2.0"
+# Remove once the first release is ready.
 publish = false
 
 [workspace.dependencies]

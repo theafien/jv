@@ -165,4 +165,4 @@ Os testes usam um servidor falso. O projeto em [`e2e/`](e2e) é instalado e comp
 
 ## Licença
 
-Ainda não foi escolhida uma licença.
+Você pode usar o projeto sob a [licença MIT](LICENSE-MIT) ou a [licença Apache 2.0](LICENSE-APACHE), à sua escolha. Salvo indicação em contrário, as contribuições são oferecidas sob as duas.

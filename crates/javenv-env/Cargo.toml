@@ -4,6 +4,7 @@ description = "On-disk storage of the versions installed by jv"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

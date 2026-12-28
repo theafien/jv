@@ -165,4 +165,4 @@ The tests use a fake server. The project in [`e2e/`](e2e) is installed and built
 
 ## License
 
-No license has been chosen yet.
+Licensed under either the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. Unless you say otherwise, contributions are offered under both.
