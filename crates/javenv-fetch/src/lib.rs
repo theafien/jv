@@ -5,6 +5,8 @@ pub mod android;
 mod archive;
 mod client;
 mod error;
+pub mod gradle;
+pub mod maven;
 
 pub use archive::extract;
 pub use client::Client;
@@ -15,7 +17,6 @@ pub use error::Error;
 pub struct Artifact {
     pub url: String,
     pub file_name: String,
-    pub size: u64,
 
     pub checksum: Checksum,
 }
@@ -23,9 +24,11 @@ pub struct Artifact {
 /// A published hash, in hexadecimal.
 #[derive(Debug, Clone)]
 pub enum Checksum {
-    /// Only used by Google for Android packages.
+    /// Only used when nothing better is published: by Google for Android, and
+    /// for old versions of Maven and Groovy.
     Sha1(String),
     Sha256(String),
+    Sha512(String),
 }
 
 fn hex(bytes: &[u8]) -> String {

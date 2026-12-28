@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use javenv_env::Reporter;
 
 /// Messages for people. They go to standard error; results go to standard output.
@@ -42,7 +42,7 @@ impl Reporter for Ui {
         self.status("Waiting for another jv to finish...");
     }
 
-    fn downloading(&self, done: u64, total: u64) {
+    fn downloading(&self, done: u64, total: Option<u64>) {
         if self.quiet {
             return;
         }
@@ -50,9 +50,12 @@ impl Reporter for Ui {
         self.bar
             .borrow_mut()
             .get_or_insert_with(|| {
-                let style = "{bar:30} {bytes}/{total_bytes} {bytes_per_sec}";
+                let style = match total {
+                    Some(_) => "{bar:30} {bytes}/{total_bytes} {bytes_per_sec}",
+                    None => "{spinner} {bytes} {bytes_per_sec}",
+                };
                 let style = ProgressStyle::with_template(style).expect("the template is valid");
-                ProgressBar::new(total).with_style(style)
+                ProgressBar::with_draw_target(total, ProgressDrawTarget::stderr()).with_style(style)
             })
             .set_position(done);
     }

@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use javenv_core::{JavaVersion, Platform, Tool};
-use javenv_fetch::{Client, adoptium};
+use javenv_core::{Platform, Tool, Version};
+use javenv_fetch::{Artifact, Client, adoptium};
 
 use crate::{
     Error, Home, Reporter,
@@ -12,20 +12,20 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
-pub struct Installed {
-    pub version: JavaVersion,
-    /// The value for `JAVA_HOME`.
-    pub java_home: PathBuf,
+pub struct Installed<V> {
+    pub version: V,
+    /// The value for `JAVA_HOME`, `MAVEN_HOME` and so on.
+    pub path: PathBuf,
     dir: PathBuf,
 }
 
 #[derive(Debug)]
 pub struct Outcome {
-    pub java_home: PathBuf,
+    pub path: PathBuf,
     pub already_installed: bool,
 }
 
-/// The installed JDKs and JREs for one platform.
+/// The versions installed for one platform.
 pub struct Store {
     home: Home,
     platform: Platform,
@@ -36,58 +36,72 @@ impl Store {
         Self { home, platform }
     }
 
-    fn name(&self, version: &JavaVersion) -> String {
-        format!("{}-{version}-{}", adoptium::VENDOR, self.platform)
+    /// The name of the folder for a version.
+    fn name(&self, tool: Tool, version: &impl Version) -> String {
+        if tool.is_java() {
+            format!("{}-{version}-{}", adoptium::VENDOR, self.platform)
+        } else {
+            version.to_string()
+        }
+    }
+
+    /// The opposite of [`Self::name`].
+    fn version<V: Version>(&self, tool: Tool, name: &str) -> Option<V> {
+        if tool.is_java() {
+            name.strip_prefix(adoptium::VENDOR)?
+                .strip_prefix('-')?
+                .strip_suffix(&format!("-{}", self.platform))?
+                .parse()
+                .ok()
+        } else {
+            name.parse().ok()
+        }
     }
 
     /// Installed versions, newest first.
-    pub fn installed(&self, tool: Tool) -> Result<Vec<Installed>, Error> {
+    pub fn installed<V: Version>(&self, tool: Tool) -> Result<Vec<Installed<V>>, Error> {
         let root = self.home.store().join(tool.id());
         let entries = match fs::read_dir(&root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(Error::io(root)(error)),
         };
-        let suffix = format!("-{}", self.platform);
         let mut found = Vec::new();
         for entry in entries {
-            let dir = entry.map_err(Error::io(&root))?.path();
-            let version = dir
+            let entry = entry.map_err(Error::io(&root))?;
+            let dir = entry.path();
+            let version: Option<V> = entry
                 .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix(adoptium::VENDOR)?.strip_prefix('-'))
-                .and_then(|name| name.strip_suffix(&suffix)?.parse().ok());
-            if let (Some(version), Some(java_home)) = (version, java_home(&dir, tool)) {
-                found.push(Installed {
-                    version,
-                    java_home,
-                    dir,
-                });
+                .to_str()
+                .and_then(|name| self.version(tool, name));
+            if let (Some(version), Some(path)) = (version, tool_home(&dir, tool)) {
+                found.push(Installed { version, path, dir });
             }
         }
         found.sort_by(|a, b| b.version.cmp(&a.version));
         Ok(found)
     }
 
-    /// Installs `release`. The store only ever receives complete installations:
+    /// Installs a version. The store only ever receives complete installations:
     /// an interruption leaves files in the temporary folder at most.
     pub async fn install(
         &self,
         client: &Client,
         tool: Tool,
-        release: &adoptium::Release,
+        version: &impl Version,
+        artifact: &Artifact,
         reporter: &dyn Reporter,
     ) -> Result<Outcome, Error> {
-        let name = self.name(&release.version);
+        let name = self.name(tool, version);
         let root = self.home.store().join(tool.id());
         let dest = root.join(&name);
 
         let _cache = lock(&self.home, "cache", LockKind::Shared, reporter)?;
         let key = format!("{}-{name}", tool.id());
         let _lock = lock(&self.home, &key, LockKind::Exclusive, reporter)?;
-        if let Some(java_home) = java_home(&dest, tool) {
+        if let Some(path) = tool_home(&dest, tool) {
             return Ok(Outcome {
-                java_home,
+                path,
                 already_installed: true,
             });
         }
@@ -96,20 +110,19 @@ impl Store {
         create_dir(&downloads)?;
         create_dir(&root)?;
         let archive = downloads.join(format!("{key}.part"));
-        let total = release.artifact.size;
-        let progress = |done| reporter.downloading(done, total);
-        client
-            .download(&release.artifact, &archive, &progress)
-            .await?;
+        let progress = |done, total| reporter.downloading(done, total);
+        client.download(artifact, &archive, &progress).await?;
 
         reporter.extracting();
         let staging = self.home.temporary().join(&key);
         remove_dir(&staging)?;
-        let result = javenv_fetch::extract(&archive, &release.artifact.file_name, &staging)
+        let result = javenv_fetch::extract(&archive, &artifact.file_name, &staging)
             .map_err(Error::from)
-            .and_then(|()| java_home(&staging, tool).ok_or(Error::Incomplete(tool.to_string())))
+            .and_then(|()| {
+                tool_home(&staging, tool).ok_or_else(|| Error::Incomplete(tool.to_string()))
+            })
             .and_then(|_| {
-                // Replaces a folder that is there but is not a working Java.
+                // Replaces a folder that is there but does not work.
                 remove_dir(&dest)?;
                 rename(&staging, &dest).map_err(Error::io(&dest))
             });
@@ -119,19 +132,19 @@ impl Store {
         }
         result?;
         Ok(Outcome {
-            java_home: java_home(&dest, tool).ok_or(Error::Incomplete(tool.to_string()))?,
+            path: tool_home(&dest, tool).ok_or_else(|| Error::Incomplete(tool.to_string()))?,
             already_installed: false,
         })
     }
 
     /// Removes an installation completely, or not at all if it is in use.
-    pub fn uninstall(
+    pub fn uninstall<V: Version>(
         &self,
         tool: Tool,
-        installed: &Installed,
+        installed: &Installed<V>,
         reporter: &dyn Reporter,
     ) -> Result<(), Error> {
-        let key = format!("{}-{}", tool.id(), self.name(&installed.version));
+        let key = format!("{}-{}", tool.id(), self.name(tool, &installed.version));
         let _cache = lock(&self.home, "cache", LockKind::Shared, reporter)?;
         let _lock = lock(&self.home, &key, LockKind::Exclusive, reporter)?;
         remove_installed(&installed.dir, &self.home.temporary().join(&key))
@@ -154,14 +167,17 @@ impl Store {
     }
 }
 
-/// Finds a working Java in `dir`. On macOS it is inside a bundle.
-fn java_home(dir: &Path, tool: Tool) -> Option<PathBuf> {
+/// Finds a working installation in `dir`. On macOS, Java is inside a bundle.
+fn tool_home(dir: &Path, tool: Tool) -> Option<PathBuf> {
     let program = match tool {
-        Tool::Jdk => "javac",
-        Tool::Jre => "java",
+        Tool::Jdk => format!("javac{}", std::env::consts::EXE_SUFFIX),
+        Tool::Jre => format!("java{}", std::env::consts::EXE_SUFFIX),
+        // These scripts are there on every system, next to those for Windows.
+        Tool::Maven => "mvn".to_owned(),
+        Tool::Gradle => "gradle".to_owned(),
+        Tool::Groovy => "groovy".to_owned(),
     };
-    let program = format!("bin/{program}{}", std::env::consts::EXE_SUFFIX);
     [dir.join("Contents/Home"), dir.to_owned()]
         .into_iter()
-        .find(|home| home.join(&program).is_file())
+        .find(|home| home.join("bin").join(&program).is_file())
 }

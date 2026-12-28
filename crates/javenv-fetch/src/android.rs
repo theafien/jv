@@ -321,7 +321,6 @@ fn artifact(node: Node, base: &str, platform: Platform) -> Option<Artifact> {
     Some(Artifact {
         url: format!("{base}/{file_name}"),
         file_name: file_name.to_owned(),
-        size: child_text(complete, "size")?.parse().ok()?,
         checksum,
     })
 }

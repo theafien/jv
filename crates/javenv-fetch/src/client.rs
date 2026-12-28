@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 use crate::{Artifact, Checksum, Error, hex};
 
@@ -119,7 +119,7 @@ impl Client {
         &self,
         artifact: &Artifact,
         dest: &Path,
-        progress: &dyn Fn(u64),
+        progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<(), Error> {
         let mut attempt = 1;
         let actual = loop {
@@ -132,7 +132,9 @@ impl Client {
             }
         };
         let result = actual.and_then(|actual| {
-            let (Checksum::Sha1(expected) | Checksum::Sha256(expected)) = &artifact.checksum;
+            let (Checksum::Sha1(expected)
+            | Checksum::Sha256(expected)
+            | Checksum::Sha512(expected)) = &artifact.checksum;
             if actual.eq_ignore_ascii_case(expected) {
                 return Ok(());
             }
@@ -152,24 +154,26 @@ impl Client {
         &self,
         artifact: &Artifact,
         dest: &Path,
-        progress: &dyn Fn(u64),
+        progress: &dyn Fn(u64, Option<u64>),
     ) -> Result<String, Error> {
         let http = |source| Error::Http {
             url: artifact.url.clone(),
             source,
         };
         let response = self.http.get(&artifact.url).send().await.map_err(http)?;
-        let mut body = response.error_for_status().map_err(http)?.bytes_stream();
+        let response = response.error_for_status().map_err(http)?;
+        let total = response.content_length();
+        let mut body = response.bytes_stream();
         let mut file = File::create(dest).map_err(Error::io(dest))?;
         let mut hasher = Hasher::new(&artifact.checksum);
         let mut done = 0;
-        progress(0);
+        progress(0, total);
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(http)?;
             file.write_all(&chunk).map_err(Error::io(dest))?;
             hasher.update(&chunk);
             done += chunk.len() as u64;
-            progress(done);
+            progress(done, total);
         }
         Ok(hasher.finish())
     }
@@ -178,6 +182,7 @@ impl Client {
 enum Hasher {
     Sha1(Sha1),
     Sha256(Sha256),
+    Sha512(Sha512),
 }
 
 impl Hasher {
@@ -185,6 +190,7 @@ impl Hasher {
         match checksum {
             Checksum::Sha1(_) => Self::Sha1(Sha1::new()),
             Checksum::Sha256(_) => Self::Sha256(Sha256::new()),
+            Checksum::Sha512(_) => Self::Sha512(Sha512::new()),
         }
     }
 
@@ -192,6 +198,7 @@ impl Hasher {
         match self {
             Self::Sha1(hasher) => hasher.update(bytes),
             Self::Sha256(hasher) => hasher.update(bytes),
+            Self::Sha512(hasher) => hasher.update(bytes),
         }
     }
 
@@ -199,6 +206,7 @@ impl Hasher {
         match self {
             Self::Sha1(hasher) => hex(&hasher.finalize()),
             Self::Sha256(hasher) => hex(&hasher.finalize()),
+            Self::Sha512(hasher) => hex(&hasher.finalize()),
         }
     }
 }

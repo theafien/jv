@@ -151,7 +151,6 @@ struct ApiBinary {
 struct ApiPackage {
     link: String,
     name: String,
-    size: u64,
     checksum: Option<String>,
 }
 
@@ -166,7 +165,6 @@ impl ApiRelease {
             artifact: Artifact {
                 url: package.link,
                 file_name: package.name,
-                size: package.size,
                 checksum: Checksum::Sha256(package.checksum?),
             },
         })

@@ -3,7 +3,9 @@ use std::{cmp::Ordering, fmt::Display, str::FromStr};
 use crate::ParseError;
 
 /// Behavior shared by Java and build tool versions.
-pub trait Version: Clone + Ord + Display + FromStr<Err = ParseError> {
+pub trait Version:
+    Clone + Ord + Display + FromStr<Err = ParseError> + Send + Sync + 'static
+{
     /// Whether `lts` is a meaningful requirement for this kind of version.
     const HAS_LTS: bool;
 

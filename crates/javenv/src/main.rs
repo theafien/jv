@@ -1,18 +1,24 @@
 mod android;
-mod java;
+mod catalog;
 mod ui;
+mod versions;
 
 use std::{process::ExitCode, time::SystemTime};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
-use javenv_core::{Platform, Tool};
+use javenv_core::{JavaVersion, Platform, Tool, ToolVersion};
 use javenv_env::{Home, Store};
 use javenv_fetch::Client;
 
-use crate::{android::AndroidCommand, java::JavaCommand, ui::Ui};
+use crate::{
+    android::AndroidCommand,
+    catalog::{BuildTool, Java},
+    ui::Ui,
+    versions::VersionCommand,
+};
 
-/// Manage JDK, JRE, Maven, Gradle and Android SDK versions per project.
+/// Manage JDK, JRE, Maven, Gradle, Groovy and Android SDK versions per project.
 #[derive(Parser)]
 #[command(name = "jv", version, arg_required_else_help = true)]
 struct Cli {
@@ -34,10 +40,19 @@ struct Global {
 enum Command {
     /// Install, list and remove JDKs
     #[command(subcommand)]
-    Jdk(JavaCommand),
+    Jdk(VersionCommand<JavaVersion>),
     /// Install, list and remove JREs
     #[command(subcommand)]
-    Jre(JavaCommand),
+    Jre(VersionCommand<JavaVersion>),
+    /// Install, list and remove Maven versions
+    #[command(subcommand)]
+    Maven(VersionCommand<ToolVersion>),
+    /// Install, list and remove Gradle versions
+    #[command(subcommand)]
+    Gradle(VersionCommand<ToolVersion>),
+    /// Install, list and remove Groovy versions
+    #[command(subcommand)]
+    Groovy(VersionCommand<ToolVersion>),
     /// Install, list and remove Android SDK packages
     #[command(subcommand)]
     Android(AndroidCommand),
@@ -90,11 +105,17 @@ async fn run(cli: Cli) -> Result<()> {
         home,
         platform,
     };
+    let session = &session;
+    let java = |tool, command| versions::run(session, tool, Java(tool), command);
+    let build = |tool, command| versions::run(session, tool, BuildTool(tool), command);
     match cli.command {
-        Command::Jdk(command) => java::run(&session, Tool::Jdk, command).await,
-        Command::Jre(command) => java::run(&session, Tool::Jre, command).await,
-        Command::Android(command) => android::run(&session, command).await,
-        Command::Cache(command) => cache(&session, &command),
+        Command::Jdk(command) => java(Tool::Jdk, command).await,
+        Command::Jre(command) => java(Tool::Jre, command).await,
+        Command::Maven(command) => build(Tool::Maven, command).await,
+        Command::Gradle(command) => build(Tool::Gradle, command).await,
+        Command::Groovy(command) => build(Tool::Groovy, command).await,
+        Command::Android(command) => android::run(session, command).await,
+        Command::Cache(command) => cache(session, &command),
     }
 }
 

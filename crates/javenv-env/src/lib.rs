@@ -45,6 +45,6 @@ impl Error {
 pub trait Reporter {
     /// Another `jv` is working on the same thing.
     fn waiting(&self) {}
-    fn downloading(&self, _done: u64, _total: u64) {}
+    fn downloading(&self, _done: u64, _total: Option<u64>) {}
     fn extracting(&self) {}
 }

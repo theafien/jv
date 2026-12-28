@@ -103,6 +103,17 @@ impl<V: Version> VersionReq<V> {
         }
     }
 
+    /// Whether the numbers of `version` satisfy this requirement, even if it is
+    /// a pre-release that was not named.
+    pub fn matches_ignoring_prerelease(&self, version: &V) -> bool {
+        match &self.0 {
+            Kind::Exact(wanted) => wanted.names(version),
+            Kind::Latest => true,
+            Kind::Lts => false,
+            Kind::Range(comparators) => comparators.iter().all(|c| c.matches(version.numbers())),
+        }
+    }
+
     /// Whether this names a pre-release, such as `28-ea`.
     pub fn is_prerelease(&self) -> bool {
         matches!(&self.0, Kind::Exact(version) if version.is_prerelease())

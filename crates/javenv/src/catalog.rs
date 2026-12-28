@@ -1,0 +1,241 @@
+//! Where each tool finds its versions.
+
+use std::env;
+
+use anyhow::Result;
+use javenv_core::{JavaVersion, Tool, ToolVersion, Version, VersionReq};
+use javenv_fetch::{
+    Artifact,
+    adoptium::{self, Adoptium, Depth, KNOWN_LTS},
+    gradle, maven,
+};
+
+use crate::Session;
+
+/// Which versions to look for. Catalogs may return others as well.
+pub struct Query<'a, V> {
+    pub req: Option<&'a VersionReq<V>>,
+    /// Every version, instead of at least the newest of each line.
+    pub all: bool,
+    pub pre: bool,
+}
+
+pub struct Available<V> {
+    pub versions: Vec<V>,
+    pub lts: Vec<u32>,
+}
+
+pub trait Catalog {
+    type Version: Version;
+
+    /// What `install` uses when no version is given.
+    const DEFAULT: &'static str;
+
+    /// How many numbers identify a release line, such as 1 for Java `21`.
+    fn line_length(&self) -> usize;
+
+    async fn available(
+        &self,
+        session: &Session,
+        query: &Query<'_, Self::Version>,
+    ) -> Result<Available<Self::Version>>;
+
+    /// The newest version that satisfies `req`, and its file.
+    async fn newest(
+        &self,
+        session: &Session,
+        req: &VersionReq<Self::Version>,
+    ) -> Result<Option<(Self::Version, Artifact)>>;
+
+    /// What to do when nothing satisfies `req`.
+    async fn advice(
+        &self,
+        session: &Session,
+        req: &VersionReq<Self::Version>,
+    ) -> Result<Option<String>>;
+}
+
+/// Mirrors will be configurable later; for now this exists for the tests.
+fn url(variable: &str, default: &str) -> String {
+    env::var(variable).unwrap_or_else(|_| default.to_owned())
+}
+
+/// JDKs or JREs.
+pub struct Java(pub Tool);
+
+impl Java {
+    fn api(session: &Session) -> Adoptium<'_> {
+        Adoptium::new(
+            &session.client,
+            &url("JV_ADOPTIUM_URL", adoptium::DEFAULT_URL),
+        )
+    }
+}
+
+impl Catalog for Java {
+    type Version = JavaVersion;
+    const DEFAULT: &'static str = "lts";
+
+    fn line_length(&self) -> usize {
+        1
+    }
+
+    async fn available(
+        &self,
+        session: &Session,
+        query: &Query<'_, JavaVersion>,
+    ) -> Result<Available<JavaVersion>> {
+        let api = Self::api(session);
+        let lines = api.lines().await?;
+        let mut majors = lines.majors(query.pre);
+        if let Some(req) = query.req {
+            majors.retain(|major| req.accepts_major(*major, &lines.lts));
+        }
+        let depth = if query.all { Depth::All } else { Depth::Recent };
+        let releases = api
+            .releases(&majors, self.0, session.platform, query.pre, depth)
+            .await?;
+        Ok(Available {
+            versions: releases.into_iter().map(|r| r.version).collect(),
+            lts: lines.lts,
+        })
+    }
+
+    /// Asks about one line at a time, newest first, until one has a match.
+    async fn newest(
+        &self,
+        session: &Session,
+        req: &VersionReq<JavaVersion>,
+    ) -> Result<Option<(JavaVersion, Artifact)>> {
+        let api = Self::api(session);
+        let lines = api.lines().await?;
+        let pre = req.is_prerelease();
+        for major in lines.majors(pre) {
+            if !req.accepts_major(major, &lines.lts) {
+                continue;
+            }
+            let found = api
+                .releases(&[major], self.0, session.platform, pre, Depth::All)
+                .await?
+                .into_iter()
+                .filter(|release| req.matches(&release.version, &lines.lts))
+                .max_by(|a, b| a.version.cmp(&b.version));
+            if let Some(release) = found {
+                return Ok(Some((release.version, release.artifact)));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn advice(
+        &self,
+        session: &Session,
+        req: &VersionReq<JavaVersion>,
+    ) -> Result<Option<String>> {
+        let has_jdk = self.0 == Tool::Jre && Self(Tool::Jdk).newest(session, req).await?.is_some();
+        Ok(has_jdk.then(|| format!("but there is a JDK: run `jv jdk install \"{req}\"`")))
+    }
+}
+
+/// Maven, Gradle or Groovy.
+pub struct BuildTool(pub Tool);
+
+enum Release {
+    Gradle(gradle::Release),
+    Maven(maven::Release),
+}
+
+impl Release {
+    fn version(&self) -> &ToolVersion {
+        match self {
+            Self::Gradle(release) => &release.version,
+            Self::Maven(release) => &release.version,
+        }
+    }
+}
+
+impl BuildTool {
+    async fn releases(&self, session: &Session) -> Result<Vec<Release>> {
+        let client = &session.client;
+        if self.0 == Tool::Gradle {
+            let url = url("JV_GRADLE_URL", gradle::DEFAULT_URL);
+            let releases = gradle::releases(client, &url).await?;
+            return Ok(releases.into_iter().map(Release::Gradle).collect());
+        }
+        let distribution = if self.0 == Tool::Groovy {
+            &maven::GROOVY
+        } else {
+            &maven::MAVEN
+        };
+        let url = url("JV_MAVEN_URL", maven::DEFAULT_URL);
+        let releases = maven::releases(client, &url, distribution).await?;
+        Ok(releases.into_iter().map(Release::Maven).collect())
+    }
+}
+
+impl Catalog for BuildTool {
+    type Version = ToolVersion;
+    const DEFAULT: &'static str = "latest";
+
+    /// Maven and Groovy maintain lines such as 3.9 and 3.10 at the same time.
+    fn line_length(&self) -> usize {
+        if self.0 == Tool::Gradle { 1 } else { 2 }
+    }
+
+    async fn available(
+        &self,
+        session: &Session,
+        _: &Query<'_, ToolVersion>,
+    ) -> Result<Available<ToolVersion>> {
+        let releases = self.releases(session).await?;
+        Ok(Available {
+            versions: releases.iter().map(|r| r.version().clone()).collect(),
+            lts: Vec::new(),
+        })
+    }
+
+    async fn newest(
+        &self,
+        session: &Session,
+        req: &VersionReq<ToolVersion>,
+    ) -> Result<Option<(ToolVersion, Artifact)>> {
+        let found = self
+            .releases(session)
+            .await?
+            .into_iter()
+            .filter(|release| req.matches(release.version(), &[]))
+            .max_by(|a, b| a.version().cmp(b.version()));
+        Ok(match found {
+            None => None,
+            Some(Release::Gradle(release)) => Some((release.version, release.artifact)),
+            Some(Release::Maven(release)) => {
+                let artifact = release.artifact(&session.client).await?;
+                Some((release.version, artifact))
+            }
+        })
+    }
+
+    async fn advice(
+        &self,
+        session: &Session,
+        req: &VersionReq<ToolVersion>,
+    ) -> Result<Option<String>> {
+        // `4` does not select 4.0.0-rc-7, which is worth explaining.
+        let releases = self.releases(session).await?;
+        let newest = releases
+            .iter()
+            .map(Release::version)
+            .filter(|version| req.matches_ignoring_prerelease(version))
+            .max();
+        Ok(newest.map(|version| format!("but there is a pre-release: {version}")))
+    }
+}
+
+/// Long-term support lines for when only installed versions are considered.
+pub fn known_lts(tool: Tool) -> Vec<u32> {
+    if tool.is_java() {
+        KNOWN_LTS.to_vec()
+    } else {
+        Vec::new()
+    }
+}

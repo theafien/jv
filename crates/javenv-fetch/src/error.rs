@@ -20,6 +20,9 @@ pub enum Error {
         actual: String,
     },
 
+    #[error("{0} has no published checksum, so it cannot be verified")]
+    Unverified(String),
+
     #[error("refusing to extract unsafe path `{0}`")]
     UnsafePath(String),
 

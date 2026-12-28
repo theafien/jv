@@ -117,8 +117,7 @@ impl AndroidSdk {
         create_dir(&downloads)?;
         create_dir(dest.parent().unwrap_or(&dest))?;
         let archive = downloads.join(format!("{key}.part"));
-        let total = package.artifact.size;
-        let progress = |done| reporter.downloading(done, total);
+        let progress = |done, total| reporter.downloading(done, total);
         client
             .download(&package.artifact, &archive, &progress)
             .await?;
