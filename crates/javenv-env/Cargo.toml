@@ -14,3 +14,9 @@ javenv-core.workspace = true
 javenv-fetch.workspace = true
 thiserror = "2.0.24"
 tokio = { version = "1.55.1", features = ["rt"] }
+
+[target."cfg(windows)".dependencies]
+junction = "2.1.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

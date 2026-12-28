@@ -3,7 +3,7 @@
 use std::env;
 
 use anyhow::Result;
-use javenv_core::{JavaVersion, Tool, ToolVersion, Version, VersionReq};
+use javenv_core::{Choice, JavaVersion, Project, Tool, ToolVersion, Version, VersionReq};
 use javenv_fetch::{
     Artifact,
     adoptium::{self, Adoptium, Depth, KNOWN_LTS},
@@ -30,6 +30,9 @@ pub trait Catalog {
 
     /// What `install` uses when no version is given.
     const DEFAULT: &'static str;
+
+    /// What `project` chooses for this tool.
+    fn choice<'a>(&self, project: &'a Project) -> Option<&'a Choice<Self::Version>>;
 
     /// How many numbers identify a release line, such as 1 for Java `21`.
     fn line_length(&self) -> usize;
@@ -75,6 +78,13 @@ impl Java {
 impl Catalog for Java {
     type Version = JavaVersion;
     const DEFAULT: &'static str = "lts";
+
+    fn choice<'a>(&self, project: &'a Project) -> Option<&'a Choice<JavaVersion>> {
+        project
+            .java
+            .as_ref()
+            .filter(|_| project.java_kind == self.0)
+    }
 
     fn line_length(&self) -> usize {
         1
@@ -176,6 +186,10 @@ impl BuildTool {
 impl Catalog for BuildTool {
     type Version = ToolVersion;
     const DEFAULT: &'static str = "latest";
+
+    fn choice<'a>(&self, project: &'a Project) -> Option<&'a Choice<ToolVersion>> {
+        project.tool(self.0)
+    }
 
     /// Maven and Groovy maintain lines such as 3.9 and 3.10 at the same time.
     fn line_length(&self) -> usize {

@@ -78,6 +78,20 @@ impl Comparator {
 }
 
 impl<V: Version> VersionReq<V> {
+    /// Requires exactly `version`: unlike the text `8.5`, not `8.5.1`.
+    pub fn exact(version: V) -> Self {
+        Self(Kind::Exact(version))
+    }
+
+    /// Whether the version that `other` names in full satisfies this requirement.
+    /// Always true when `other` does not name one.
+    pub fn includes(&self, other: &Self) -> bool {
+        match &other.0 {
+            Kind::Exact(version) => self.matches(version, &[]),
+            _ => true,
+        }
+    }
+
     /// Whether `version` satisfies this requirement.
     ///
     /// `lts_majors` lists the long-term support lines, which only the vendor

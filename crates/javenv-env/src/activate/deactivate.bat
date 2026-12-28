@@ -1,0 +1,13 @@
+@echo off
+if not defined _JV_OLD_PATH exit /b 0
+set "PATH=%_JV_OLD_PATH%"
+set "JAVA_HOME=%_JV_OLD_JAVA_HOME%"
+set "MAVEN_HOME=%_JV_OLD_MAVEN_HOME%"
+set "GRADLE_HOME=%_JV_OLD_GRADLE_HOME%"
+set "GROOVY_HOME=%_JV_OLD_GROOVY_HOME%"
+set "_JV_OLD_PATH="
+set "_JV_OLD_JAVA_HOME="
+set "_JV_OLD_MAVEN_HOME="
+set "_JV_OLD_GRADLE_HOME="
+set "_JV_OLD_GROOVY_HOME="
+set "JV_ENV="

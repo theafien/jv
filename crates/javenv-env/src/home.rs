@@ -54,6 +54,11 @@ impl Home {
         self.0.join("tmp")
     }
 
+    /// Versions to use where nothing else chooses them.
+    pub fn config(&self) -> PathBuf {
+        self.0.join("config.toml")
+    }
+
     pub fn locks(&self) -> PathBuf {
         self.0.join("locks")
     }

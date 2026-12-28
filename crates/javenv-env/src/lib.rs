@@ -2,14 +2,18 @@
 
 mod android;
 mod disk;
+mod environment;
 mod home;
 mod store;
+mod venv;
 
 use std::{io, path::PathBuf};
 
 pub use android::{AndroidSdk, InstalledPackage};
+pub use environment::Environment;
 pub use home::Home;
 pub use store::{Installed, Outcome, Store};
+pub use venv::Venv;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -24,6 +28,9 @@ pub enum Error {
 
     #[error("the license `{0}` has not been accepted")]
     License(String),
+
+    #[error("{path} already exists and was not created by jv", path = path.display())]
+    NotOurs { path: PathBuf },
 
     #[error("could not replace or remove {path}; a program may still be using it", path = path.display())]
     InUse { path: PathBuf, source: io::Error },

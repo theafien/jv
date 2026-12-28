@@ -1,6 +1,6 @@
 [package]
 name = "javenv"
-description = "Manage JDK, JRE, Maven and Gradle versions per project"
+description = "Manage JDK, JRE, Maven, Gradle, Groovy and Android SDK versions per project"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
@@ -21,7 +21,8 @@ javenv-core.workspace = true
 javenv-env.workspace = true
 javenv-fetch.workspace = true
 serde_json = "1.0.157"
-tokio = { version = "1.55.1", features = ["rt", "macros"] }
+tokio = { version = "1.55.1", features = ["rt", "macros", "signal"] }
+toml_edit = "0.25.22"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

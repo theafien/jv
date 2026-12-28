@@ -1,0 +1,49 @@
+# For bash and zsh. Use it with: source .jvenv/bin/activate
+
+if [ -n "${JV_ENV:-}" ] && command -v deactivate >/dev/null 2>&1; then
+    deactivate
+fi
+
+if [ -n "${ZSH_VERSION:-}" ]; then
+    # Other shells do not understand this expansion, not even to skip it.
+    eval '_jv_script="${(%):-%x}"'
+else
+    _jv_script="${BASH_SOURCE[0]}"
+fi
+JV_ENV="$(cd "$(dirname "$_jv_script")/.." >/dev/null && pwd)"
+export JV_ENV
+unset _jv_script
+
+for _jv_name in PATH JAVA_HOME MAVEN_HOME GRADLE_HOME GROOVY_HOME; do
+    eval "if [ -n \"\${$_jv_name+x}\" ]; then _JV_OLD_$_jv_name=\"\$$_jv_name\"; fi"
+done
+unset _jv_name
+
+deactivate() {
+    for _jv_name in PATH JAVA_HOME MAVEN_HOME GRADLE_HOME GROOVY_HOME; do
+        eval "if [ -n \"\${_JV_OLD_$_jv_name+x}\" ]; then
+            export $_jv_name=\"\$_JV_OLD_$_jv_name\"
+            unset _JV_OLD_$_jv_name
+        else
+            unset $_jv_name
+        fi"
+    done
+    unset _jv_name JV_ENV
+    unset -f deactivate
+    hash -r 2>/dev/null
+}
+
+# The last one ends up first in PATH.
+if [ -d "$JV_ENV/groovy" ]; then
+    export GROOVY_HOME="$JV_ENV/groovy" PATH="$JV_ENV/groovy/bin:$PATH"
+fi
+if [ -d "$JV_ENV/gradle" ]; then
+    export GRADLE_HOME="$JV_ENV/gradle" PATH="$JV_ENV/gradle/bin:$PATH"
+fi
+if [ -d "$JV_ENV/maven" ]; then
+    export MAVEN_HOME="$JV_ENV/maven" PATH="$JV_ENV/maven/bin:$PATH"
+fi
+if [ -d "$JV_ENV/java" ]; then
+    export JAVA_HOME="$JV_ENV/java" PATH="$JV_ENV/java/bin:$PATH"
+fi
+hash -r 2>/dev/null

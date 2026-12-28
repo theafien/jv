@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::{
     Session,
     catalog::{Available, Catalog, Query, known_lts},
+    project::{self, VersionOptions},
     warn_if_stale,
 };
 
@@ -52,7 +53,7 @@ pub struct ListArgs<V: Version> {
     json: bool,
 }
 
-fn parse<V: Version>(text: &str) -> Result<VersionReq<V>, ParseError> {
+pub fn parse<V: Version>(text: &str) -> Result<VersionReq<V>, ParseError> {
     text.parse()
 }
 
@@ -82,7 +83,7 @@ pub async fn run<C: Catalog>(
     }
 }
 
-async fn install<C: Catalog>(
+pub async fn install<C: Catalog>(
     session: &Session,
     tool: Tool,
     catalog: &C,
@@ -197,6 +198,24 @@ async fn list<C: Catalog>(
         rows.insert(item.version.clone(), Some(item));
     }
 
+    // A broken project file should not prevent looking at versions.
+    let project = project::load(session, VersionOptions::default());
+    let project = project
+        .inspect_err(|error| session.ui.warn(&error.to_string()))
+        .ok();
+    let choice = project.as_ref().and_then(|p| catalog.choice(p));
+    let in_use = choice.and_then(|choice| {
+        let version = installed
+            .iter()
+            .map(|i| &i.version)
+            .find(|version| choice.req.matches(version, &lts))?;
+        Some((version, choice.origin.to_string()))
+    });
+    let origin = |version: &C::Version| {
+        let (_, origin) = in_use.as_ref().filter(|(used, _)| *used == version)?;
+        Some(origin.as_str())
+    };
+
     if args.json {
         let rows: Vec<_> = rows
             .iter()
@@ -207,6 +226,7 @@ async fn list<C: Catalog>(
                     "prerelease": version.is_prerelease(),
                     "installed": installed.is_some(),
                     "path": installed.map(|i| &i.path),
+                    "in_use": origin(version),
                 });
                 if tool.is_java() {
                     row["vendor"] = json!(VENDOR);
@@ -222,7 +242,10 @@ async fn list<C: Catalog>(
         session.ui.status(&format!("No {tool} found"));
     }
     for (version, installed) in rows.iter().rev() {
-        let place = installed.map_or("-".into(), |i| i.path.display().to_string());
+        let mut place = installed.map_or("-".into(), |i| i.path.display().to_string());
+        if let Some(origin) = origin(version) {
+            place += &format!(" (in use, chosen by {origin})");
+        }
         let version_text = version.to_string();
         if tool.is_java() {
             let is_lts = lts.contains(&version.major());

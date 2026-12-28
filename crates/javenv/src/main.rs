@@ -1,9 +1,10 @@
 mod android;
 mod catalog;
+mod project;
 mod ui;
 mod versions;
 
-use std::{process::ExitCode, time::SystemTime};
+use std::{ffi::OsString, process::ExitCode, time::SystemTime};
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -14,6 +15,7 @@ use javenv_fetch::Client;
 use crate::{
     android::AndroidCommand,
     catalog::{BuildTool, Java},
+    project::{RunArgs, UseArgs, VersionOptions},
     ui::Ui,
     versions::VersionCommand,
 };
@@ -38,6 +40,27 @@ struct Global {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create jv.toml for the project in this folder
+    Init,
+    /// Choose versions for the project in this folder
+    Use(UseArgs),
+    /// Run a program with the versions of the project, installing them if needed
+    Run(RunArgs),
+    /// Run Maven; short for `jv run mvn`
+    #[command(disable_help_flag = true)]
+    Mvn(Passthrough),
+    /// Run Gradle; short for `jv run gradle`
+    #[command(disable_help_flag = true)]
+    Gradlew(Passthrough),
+    /// Create or update .jvenv, for editors and for activating in a terminal
+    Venv,
+    /// Show which program would run, and why
+    Which {
+        /// Such as java or mvn
+        program: String,
+        #[command(flatten)]
+        versions: VersionOptions,
+    },
     /// Install, list and remove JDKs
     #[command(subcommand)]
     Jdk(VersionCommand<JavaVersion>),
@@ -61,6 +84,12 @@ enum Command {
     Cache(CacheCommand),
 }
 
+#[derive(Args)]
+struct Passthrough {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    arguments: Vec<OsString>,
+}
+
 #[derive(Subcommand)]
 enum CacheCommand {
     /// Print the location of the cache
@@ -82,7 +111,7 @@ struct Session {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(with_separator(std::env::args_os()));
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -93,6 +122,22 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Makes everything after `mvn` or `gradlew` belong to that program, even options
+/// that `jv` also has, such as `-q`.
+fn with_separator(arguments: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut arguments: Vec<_> = arguments.collect();
+    let command = arguments
+        .iter()
+        .skip(1)
+        .position(|a| !a.to_string_lossy().starts_with('-'));
+    if let Some(index) = command.map(|i| i + 1)
+        && (arguments[index] == "mvn" || arguments[index] == "gradlew")
+    {
+        arguments.insert(index + 1, "--".into());
+    }
+    arguments
 }
 
 async fn run(cli: Cli) -> Result<()> {
@@ -109,6 +154,15 @@ async fn run(cli: Cli) -> Result<()> {
     let java = |tool, command| versions::run(session, tool, Java(tool), command);
     let build = |tool, command| versions::run(session, tool, BuildTool(tool), command);
     match cli.command {
+        Command::Init => project::init(session).await,
+        Command::Use(args) => project::use_versions(session, &args),
+        Command::Run(args) => project::run(session, args).await,
+        Command::Mvn(args) => project::run(session, RunArgs::new("mvn", args.arguments)).await,
+        Command::Gradlew(args) => {
+            project::run(session, RunArgs::new("gradle", args.arguments)).await
+        }
+        Command::Venv => project::venv(session).await,
+        Command::Which { program, versions } => project::which(session, versions, &program),
         Command::Jdk(command) => java(Tool::Jdk, command).await,
         Command::Jre(command) => java(Tool::Jre, command).await,
         Command::Maven(command) => build(Tool::Maven, command).await,
