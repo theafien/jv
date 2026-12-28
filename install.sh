@@ -1,0 +1,59 @@
+#!/bin/sh
+# Installs jv for the current user on Linux and macOS:
+#   curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
+set -eu
+
+main() {
+    releases="${JV_RELEASES_URL:-https://github.com/theafien/jv/releases}"
+
+    case "$(uname -s)" in
+        Linux) os=linux ;;
+        Darwin) os=macos ;;
+        *) fail "$(uname -s) is not supported; on Windows, use install.ps1" ;;
+    esac
+    case "$(uname -m)" in
+        x86_64 | amd64) arch=x64 ;;
+        aarch64 | arm64) arch=aarch64 ;;
+        *) fail "$(uname -m) is not supported" ;;
+    esac
+
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    download "$releases/latest/download/SHA256SUMS" "$dir/sums" ||
+        fail "could not find a release of jv"
+    line="$(grep -E "[ *]jv-[^ ]*-$os-$arch\.tar\.gz\$" "$dir/sums")" ||
+        fail "there is no release for $os-$arch"
+    expected="${line%% *}"
+    name="${line##*[ *]}"
+    version="${name#jv-}"
+    version="${version%-"$os-$arch.tar.gz"}"
+
+    echo "Downloading jv $version"
+    download "$releases/download/v$version/$name" "$dir/$name" ||
+        fail "could not download $name"
+    if command -v sha256sum >/dev/null; then
+        actual="$(sha256sum "$dir/$name")"
+    else
+        actual="$(shasum -a 256 "$dir/$name")"
+    fi
+    [ "${actual%% *}" = "$expected" ] || fail "$name does not match its checksum"
+
+    tar -xzf "$dir/$name" -C "$dir"
+    "$dir/${name%.tar.gz}/jv" self install
+}
+
+download() {
+    if command -v curl >/dev/null; then
+        curl -fsSL -o "$2" "$1"
+    else
+        wget -qO "$2" "$1"
+    fi
+}
+
+fail() {
+    echo "error: $1" >&2
+    exit 1
+}
+
+# Everything is in functions, so that half a download does nothing.
+main

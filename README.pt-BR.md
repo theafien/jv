@@ -28,7 +28,7 @@ O `jv` não substitui o Maven nem o Gradle. Eles continuam compilando o projeto 
 
 ## Instalação
 
-Por enquanto, o `jv` é compilado a partir do código-fonte, com [Rust](https://rustup.rs) e um compilador C:
+Ainda não há uma versão publicada. Por enquanto, o `jv` é compilado a partir do código-fonte, com [Rust](https://rustup.rs) e um compilador C:
 
 ```sh
 cargo install --locked --git https://github.com/theafien/jv javenv
@@ -67,6 +67,9 @@ jv run java -version
 | `jv jdk install 21` | Instala uma versão; há também `list` e `uninstall` |
 | `jv jre`, `jv maven`, `jv gradle`, `jv groovy` | O mesmo, para as outras ferramentas |
 | `jv android install 36` | Instala pacotes do SDK do Android, depois que você aceita as licenças |
+| `jv shims enable` | Faz `java`, `mvn` e outros seguirem a pasta em que você está |
+| `jv doctor` | Procura problemas no `PATH`, nas variáveis e no projeto |
+| `jv self install`, `jv self update` | Instalam e atualizam o próprio `jv` |
 | `jv cache clean` | Apaga os dados baixados; as versões instaladas ficam |
 
 `--offline` nunca usa a rede. `--locked` falha se o `jv.lock` faltar ou estiver desatualizado. Use `jv help <comando>` para ver os detalhes.
@@ -124,6 +127,22 @@ Para usar as versões direto no terminal:
 | cmd | `.jvenv\bin\activate.bat` |
 
 `deactivate` desfaz a ativação; no cmd, rode `.jvenv\bin\deactivate.bat`.
+
+## Troca automática de versão
+
+Com os shims, os comandos de sempre usam as versões da pasta em que você está, sem `jv run` e sem ativar nada:
+
+```console
+$ jv shims enable
+$ cd projeto-em-17 && java -version
+openjdk version "17.0.21.1" 2026-11-17
+$ cd ../projeto-em-21 && java -version
+openjdk version "21.0.13.1" 2026-11-17 LTS
+```
+
+Onde nada escolhe uma versão, eles executam o programa que a máquina já tinha. `jv shims disable` os remove.
+
+No Windows, o `jv` adiciona a pasta dele ao seu `PATH`; nos outros sistemas, mostra a linha que você deve adicionar. O Windows põe o `PATH` do sistema antes do seu, então um Java instalado para todos os usuários continua vindo primeiro. O `jv doctor` avisa quando isso acontece e diz o que fazer.
 
 ## Configuração
 

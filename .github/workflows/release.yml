@@ -1,5 +1,6 @@
-# Builds jv for every platform. Pushing a tag such as v0.1.0 also publishes a
-# release; starting it by hand only builds, to see whether that works.
+# Tests and builds jv for every platform. Pushing a tag such as v0.1.0 also creates
+# a draft release, which nobody sees until it is published on GitHub. Starting the
+# workflow by hand only builds, to see whether that works.
 name: Release
 
 on:
@@ -24,7 +25,7 @@ jobs:
           - { platform: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { platform: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -38,6 +39,9 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - if: startsWith(matrix.platform, 'linux')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo test --workspace --locked --target ${{ matrix.target }}
+        # This one is built on another processor, which has its own tests.
+        if: matrix.platform != 'macos-x64'
       - run: cargo build --release --locked -p javenv --target ${{ matrix.target }}
       - name: Pack
         run: |
@@ -62,24 +66,38 @@ jobs:
           path: jv-*.*z*
           if-no-files-found: error
 
-  publish:
+  draft:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the proof of where the files come from.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
-      - run: |
-          cd files
+      - name: Collect the files
+        working-directory: files
+        run: |
           sha256sum jv-* > SHA256SUMS
           cat SHA256SUMS
           test "$(wc -l < SHA256SUMS)" = 6
           cp ../install.sh ../install.ps1 .
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ./*
+      # Check a file with: gh attestation verify <file> --repo theafien/jv
+      - uses: actions/attest@v4
+        with:
+          subject-path: files/*
+      - name: Create the draft
+        working-directory: files
+        run: |
+          # Versions such as 0.2.0-rc.1 are not offered as the latest one.
+          kind=$([[ $GITHUB_REF_NAME == *-* ]] && echo --prerelease || true)
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes $kind ./*
         env:
           GH_TOKEN: ${{ github.token }}

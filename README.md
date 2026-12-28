@@ -28,7 +28,7 @@ This works on a machine without Java. Nothing is installed system-wide, and no a
 
 ## Installation
 
-For now, `jv` is built from source, with [Rust](https://rustup.rs) and a C compiler:
+There is no published release yet, so for now `jv` is built from source, with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
 cargo install --locked --git https://github.com/theafien/jv javenv
@@ -67,6 +67,9 @@ jv run java -version
 | `jv jdk install 21` | Installs a version; also `list` and `uninstall` |
 | `jv jre`, `jv maven`, `jv gradle`, `jv groovy` | The same, for the other tools |
 | `jv android install 36` | Installs Android SDK packages, after you accept their licenses |
+| `jv shims enable` | Makes `java`, `mvn` and others follow the folder you are in |
+| `jv doctor` | Looks for problems with `PATH`, variables and the project |
+| `jv self install`, `jv self update` | Install and update `jv` itself |
 | `jv cache clean` | Deletes downloaded data; installed versions are kept |
 
 `--offline` never uses the network. `--locked` fails if `jv.lock` is missing or out of date. Use `jv help <command>` for the details.
@@ -124,6 +127,22 @@ To use the versions directly in a terminal:
 | cmd | `.jvenv\bin\activate.bat` |
 
 `deactivate` undoes it; in cmd, run `.jvenv\bin\deactivate.bat`.
+
+## Switching versions automatically
+
+With shims, the usual commands use the versions of the folder you are in, without `jv run` and without activating anything:
+
+```console
+$ jv shims enable
+$ cd project-on-17 && java -version
+openjdk version "17.0.21.1" 2026-11-17
+$ cd ../project-on-21 && java -version
+openjdk version "21.0.13.1" 2026-11-17 LTS
+```
+
+Where nothing chooses a version, they run the program that the machine already had. `jv shims disable` removes them.
+
+On Windows, `jv` adds its folder to your own `PATH`; on other systems it prints the line to add. Windows puts the `PATH` of the system before yours, so a Java that was installed for all users still comes first. `jv doctor` tells you when that happens and what to do.
 
 ## Configuration
 
