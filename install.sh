@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs jv for the current user on Linux and macOS:
+# Installs jv for the current user on Linux:
 #   curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
 set -eu
 
@@ -22,7 +22,7 @@ main() {
     download "$releases/latest/download/SHA256SUMS" "$dir/sums" ||
         fail "could not find a release of jv"
     line="$(grep -E "[ *]jv-[^ ]*-$os-$arch\.tar\.gz\$" "$dir/sums")" ||
-        fail "there is no release for $os-$arch"
+        fail "there is no release for $os-$arch; build it with: cargo install --locked --git https://github.com/theafien/jv javenv"
     expected="${line%% *}"
     name="${line##*[ *]}"
     version="${name#jv-}"

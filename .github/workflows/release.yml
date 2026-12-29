@@ -1,4 +1,5 @@
-# Tests and builds jv for every platform. Pushing a tag such as v0.1.0 also creates
+# Tests and builds jv for Windows and Linux. macOS is left out for now, because GitHub
+# often has no machines for it. Pushing a tag such as v0.1.0 also creates
 # a draft release, which nobody sees until it is published on GitHub. Starting the
 # workflow by hand only builds, to see whether that works.
 name: Release
@@ -19,8 +20,6 @@ jobs:
         include:
           - { platform: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
           - { platform: windows-aarch64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
-          - { platform: macos-x64, os: macos-latest, target: x86_64-apple-darwin }
-          - { platform: macos-aarch64, os: macos-latest, target: aarch64-apple-darwin }
           # With musl, one program works on every distribution.
           - { platform: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { platform: linux-aarch64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
@@ -40,8 +39,6 @@ jobs:
       - if: startsWith(matrix.platform, 'linux')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo test --workspace --locked --target ${{ matrix.target }}
-        # This one is built on another processor, which has its own tests.
-        if: matrix.platform != 'macos-x64'
       - run: cargo build --release --locked -p javenv --target ${{ matrix.target }}
       - name: Pack
         run: |
@@ -57,8 +54,6 @@ jobs:
             tar -czf "$name.tar.gz" "$name"
           fi
       - name: Try it
-        # The Intel program also runs on Macs with Apple processors, if Rosetta is there.
-        if: matrix.platform != 'macos-x64'
         run: jv-*/jv --version
       - uses: actions/upload-artifact@v7
         with:
@@ -87,7 +82,7 @@ jobs:
         run: |
           sha256sum jv-* > SHA256SUMS
           cat SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" = 6
+          test "$(wc -l < SHA256SUMS)" = 4
           cp ../install.sh ../install.ps1 .
       # Check a file with: gh attestation verify <file> --repo theafien/jv
       - uses: actions/attest@v4
