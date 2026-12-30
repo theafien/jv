@@ -59,7 +59,7 @@ impl Fixture {
     async fn foojay(&self, distribution: &str, files: &[(&str, &str, &str)]) {
         let list = files.iter().enumerate().map(|(i, (name, _, _))| {
             // The version is wrong on purpose, as it sometimes is.
-            json!({"id": format!("{distribution}{i}"), "filename": name, "java_version": "99"})
+            json!({"id": format!("{distribution}{i}"), "filename": here(name), "java_version": "99"})
         });
         let list = json!({"result": list.collect::<Vec<Value>>()});
         Mock::given(path("/packages"))
@@ -71,7 +71,7 @@ impl Fixture {
         for (i, (name, url, checksum)) in files.iter().enumerate() {
             let (kind, hash) = checksum.split_once(':').unwrap_or(("", ""));
             let details = json!({"result": [{
-                "direct_download_uri": format!("{url}/{name}"),
+                "direct_download_uri": format!("{url}/{}", here(name)),
                 "checksum": hash,
                 "checksum_type": kind,
             }]});
@@ -126,6 +126,23 @@ impl Fixture {
     }
 }
 
+/// The name of a file for Windows, changed to that for the current platform.
+fn here(name: &str) -> String {
+    let platform = Platform::current().unwrap().to_string();
+    let mut parts = platform.split('-');
+    let (os, arch) = (parts.next().unwrap(), parts.next().unwrap());
+    let (zulu, mac) = match os {
+        "windows" => ("win", "windows"),
+        "macos" => ("macosx", "macosx"),
+        _ => ("linux", "linux"),
+    };
+    let amd = if arch == "x64" { "amd64" } else { arch };
+    name.replace("win_x64", &format!("{zulu}_{arch}"))
+        .replace("windows-amd64", &format!("{os}-{amd}"))
+        .replace("windows-x64-jdk", &format!("{mac}-{arch}-jdk"))
+        .replace("windows-x64_bin", &format!("{os}-{arch}_bin"))
+}
+
 const ZULU: &str = "https://cdn.azul.com/zulu/bin";
 
 async fn zulu(jv: &Fixture) {
@@ -154,7 +171,7 @@ async fn zulu(jv: &Fixture) {
     ];
     jv.foojay("zulu", &files).await;
     for file in [files[0].0, files[3].0] {
-        jv.serve(&format!("/zulu/bin/{file}"), java()).await;
+        jv.serve(&format!("/zulu/bin/{}", here(file)), java()).await;
     }
 }
 
@@ -166,7 +183,10 @@ async fn vendors_live_side_by_side() {
     let url = "https://github.com/bell-sw/Liberica/releases/download/21.0.13.1+5";
     let file = "bellsoft-jdk21.0.13.1+5-windows-amd64.zip";
     jv.foojay("liberica", &[(file, url, &sha1)]).await;
-    let at = format!("/bell-sw/Liberica/releases/download/21.0.13.1+5/{file}");
+    let at = format!(
+        "/bell-sw/Liberica/releases/download/21.0.13.1+5/{}",
+        here(file)
+    );
     jv.serve(&at, java()).await;
 
     let stdout = jv.ok(&["jdk", "list", "--vendor", "zulu"]);
@@ -241,7 +261,7 @@ async fn corretto_comes_from_the_index_of_amazon() {
     let format = if cfg!(windows) { "zip" } else { "tar.gz" };
     // The real files for other systems are not zip files, but the name decides.
     let resource =
-        "/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-windows-x64-jdk.zip";
+        &here("/downloads/resources/21.0.13.1.2/amazon-corretto-21.0.13.1.2-windows-x64-jdk.zip");
     let index = json!({"al2": "in another format", os: {arch: {"jdk": {"8": "too", "21": {format: {
         "checksum_sha256": hex(&Sha256::digest(java())),
         "resource": resource,
@@ -269,7 +289,10 @@ async fn never_installs_without_a_checksum_or_from_elsewhere() {
         (other, "https://evil.example.com", "sha256:00"),
     ];
     jv.foojay("graalvm_community", &files).await;
-    let at = format!("/graalvm/graalvm-ce-builds/releases/download/jdk-21.0.2/{file}");
+    let at = format!(
+        "/graalvm/graalvm-ce-builds/releases/download/jdk-21.0.2/{}",
+        here(file)
+    );
     jv.serve(&at, java()).await;
     let stderr = jv.fails(&["jdk", "install", "21", "--vendor", "graalvm"]);
     assert!(stderr.contains("has no published checksum"), "{stderr}");

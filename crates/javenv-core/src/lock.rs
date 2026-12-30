@@ -56,10 +56,11 @@ impl LockedTool {
     /// For files that work on every platform.
     pub const ANY: &'static str = "any";
 
-    pub fn file(&self, platform: Platform) -> Option<&LockedFile> {
-        self.files
-            .get(&platform.to_string())
-            .or_else(|| self.files.get(Self::ANY))
+    /// The file for `platform`, and the name it is under.
+    pub fn file(&self, platform: Platform) -> Option<(&str, &LockedFile)> {
+        let entry = self.files.get_key_value(&platform.to_string());
+        let entry = entry.or_else(|| self.files.get_key_value(Self::ANY));
+        entry.map(|(name, file)| (name.as_str(), file))
     }
 }
 

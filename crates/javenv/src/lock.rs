@@ -112,9 +112,9 @@ async fn entry<C: Catalog>(
     let Some((version, files)) = catalog.files(session, req).await? else {
         return Err(not_found(session, tool, catalog, req).await?);
     };
-    if let Some(file) = files
-        .values()
-        .find(|f| !catalog.is_official(&version, &f.url))
+    if let Some((_, file)) = files
+        .iter()
+        .find(|(p, f)| !catalog.is_official(p, &version, &f.url))
     {
         bail!(
             "{tool} {version} is published at an unexpected address: {}",
@@ -187,7 +187,7 @@ pub fn find<C: Catalog>(
     let Some((entry, version)) = entries.next() else {
         return Ok(None);
     };
-    let Some(file) = entry.file(session.platform) else {
+    let Some((platform, file)) = entry.file(session.platform) else {
         bail!(
             "{} has no {tool} {version} for {}; look for a newer version with `jv lock --upgrade`",
             Lock::FILE,
@@ -195,7 +195,7 @@ pub fn find<C: Catalog>(
         );
     };
     let invalid = |reason| format!("{} is not valid: {reason} for {tool} {version}", Lock::FILE);
-    if !catalog.is_official(&version, &file.url) {
+    if !catalog.is_official(platform, &version, &file.url) {
         bail!("{}: {}", invalid("unexpected address"), file.url);
     }
     let checksum = file.checksum.parse().ok();

@@ -156,12 +156,27 @@ async fn ensure<C: Catalog>(
     catalog: &C,
     req: &VersionReq<C::Version>,
 ) -> Result<Installed<C::Version>> {
+    let locked = lock::find(session, lock, tool, catalog, req)?;
+    let mut replace = false;
     if let Some(installed) = newest_installed(session, tool, req)? {
-        return Ok(installed);
+        // All projects share the installations, so what is there may not be what
+        // this one has locked.
+        let is_right = match &locked {
+            Some((_, file)) => session.store.verify(tool, &installed, &file.checksum)?,
+            None => true,
+        };
+        if is_right {
+            return Ok(installed);
+        }
+        session.ui.status(&format!(
+            "{tool} {} was installed by an older jv, which did not record its origin",
+            installed.version
+        ));
+        replace = true;
     }
-    match lock::find(session, lock, tool, catalog, req)? {
+    match locked {
         Some((version, file)) => {
-            versions::install_file(session, tool, &version, &file).await?;
+            versions::install_file(session, tool, &version, &file, replace).await?;
         }
         None => versions::install(session, tool, catalog, req).await?,
     }

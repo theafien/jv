@@ -248,3 +248,35 @@ async fn explains_unknown_names() {
     );
     assert!(jv.fails(&["install", "nope"]).contains("no package `nope`"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_of_licenses_cannot_lead_outside() {
+    let jv = Fixture::new(&[]).await;
+    let zip = archive("36.0.2");
+    let hash = hex(&Sha1::digest(&zip));
+    let precious = jv.home.path().join("precious");
+    fs::write(&precious, "precious").unwrap();
+    // From store/android-sdk/licenses to the folder of the test.
+    for id in ["../../../precious", "..\\..\\..\\precious"] {
+        jv.server.reset().await;
+        let _ = fs::remove_dir_all(jv.home.path().join("cache"));
+        let xml = format!(
+            "<r><license id=\"{id}\">x</license><remotePackage path=\"platform-tools\">\
+             <revision><major>36</major></revision><uses-license ref=\"{id}\"/>\
+             <channelRef ref=\"channel-0\"/><archives><archive><complete><size>1</size>\
+             <checksum type=\"sha1\">{hash}</checksum><url>a.zip</url></complete></archive>\
+             </archives></remotePackage></r>"
+        );
+        for (at, body) in [
+            ("/repository2-3.xml", xml.into_bytes()),
+            ("/a.zip", zip.clone()),
+        ] {
+            Mock::given(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+                .mount(&jv.server)
+                .await;
+        }
+        jv.fails(&["install", "platform-tools", "--accept-licenses"]);
+        assert_eq!(fs::read_to_string(&precious).unwrap(), "precious", "{id}");
+    }
+}

@@ -142,7 +142,8 @@ impl Index {
         }
         let licenses = children(root, "license")
             .filter_map(|node| {
-                let id = node.attribute("id")?.to_owned();
+                // It becomes the name of a file.
+                let id = node.attribute("id").filter(|id| is_safe(id))?.to_owned();
                 let text = node.text()?.to_owned();
                 Some((id.clone(), License { id, text }))
             })
@@ -247,17 +248,19 @@ fn child_text<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     child.text().map(str::trim)
 }
 
+/// Whether a name from the index can be the name of a file or folder.
+fn is_safe(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 /// `None` for packages that do not run on `platform` or cannot be understood.
 fn package(node: Node, base: &str, platform: Platform) -> Option<Package> {
     let id = node.attribute("path")?;
     // The id becomes a path inside the SDK.
-    let safe = |part: &str| {
-        part.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    };
-    if !id.split(';').all(safe) {
+    if !id.split(';').all(is_safe) {
         return None;
     }
     let revision = children(node, "revision").next()?;

@@ -150,7 +150,7 @@ pub async fn install<C: Catalog>(
         return Err(not_found(session, tool, catalog, req).await?);
     };
     warn_if_stale(session);
-    install_file(session, tool, &version, &artifact).await
+    install_file(session, tool, &version, &artifact, false).await
 }
 
 /// Explains that no version satisfies `req`.
@@ -177,11 +177,19 @@ pub async fn install_file(
     tool: Tool,
     version: &impl Version,
     artifact: &Artifact,
+    replace: bool,
 ) -> Result<()> {
     session.ui.status(&format!("Installing {tool} {version}"));
     let result = session
         .store
-        .install(&session.client, tool, version, artifact, &session.ui)
+        .install(
+            &session.client,
+            tool,
+            version,
+            artifact,
+            replace,
+            &session.ui,
+        )
         .await;
     session.ui.finish();
     let outcome = result?;

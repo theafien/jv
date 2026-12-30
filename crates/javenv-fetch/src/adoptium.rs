@@ -100,16 +100,7 @@ impl<'a> Adoptium<'a> {
         platform: Platform,
         depth: Depth,
     ) -> Result<Vec<Release>, Error> {
-        let os = match platform.os {
-            Os::Windows => "windows",
-            Os::Macos => "mac",
-            Os::Linux(Libc::Gnu) => "linux",
-            Os::Linux(Libc::Musl) => "alpine-linux",
-        };
-        let arch = match platform.arch {
-            Arch::X64 => "x64",
-            Arch::Aarch64 => "aarch64",
-        };
+        let (os, arch) = names(platform);
         let mut releases = Vec::new();
         for page in 0.. {
             let url = format!(
@@ -128,6 +119,21 @@ impl<'a> Adoptium<'a> {
         }
         Ok(releases)
     }
+}
+
+/// What Adoptium calls the system and the processor.
+fn names(platform: Platform) -> (&'static str, &'static str) {
+    let os = match platform.os {
+        Os::Windows => "windows",
+        Os::Macos => "mac",
+        Os::Linux(Libc::Gnu) => "linux",
+        Os::Linux(Libc::Musl) => "alpine-linux",
+    };
+    let arch = match platform.arch {
+        Arch::X64 => "x64",
+        Arch::Aarch64 => "aarch64",
+    };
+    (os, arch)
 }
 
 #[derive(Deserialize)]
@@ -168,15 +174,18 @@ impl ApiRelease {
 /// Where the files are; the API only refers to them.
 pub const FILES_URL: &str = "https://github.com";
 
-/// Whether `url` is a file that Adoptium published for `version`.
-pub fn is_official(version: &JavaVersion, url: &str) -> bool {
+/// Whether `url` is the file that Adoptium published for `version` of `tool`.
+pub fn is_official(tool: Tool, platform: Platform, version: &JavaVersion, url: &str) -> bool {
     let release = || {
         let project = url.strip_prefix(FILES_URL)?.strip_prefix("/adoptium/")?;
         let (repository, path) = project.split_once("/releases/download/")?;
         let (tag, file) = path.split_once('/')?;
         let expected = format!("temurin{}-binaries", version.major());
         let is_plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
-        let is_safe = repository == expected && !file.is_empty() && file.bytes().all(is_plain);
+        // Such as `OpenJDK21U-jdk_x64_linux_hotspot_21.0.13_9.tar.gz`.
+        let (os, arch) = names(platform);
+        let kind = format!("-{}_{arch}_{os}_hotspot_", tool.id());
+        let is_safe = repository == expected && file.contains(&kind) && file.bytes().all(is_plain);
         let tag = tag.replace("%2B", "+");
         is_safe.then(|| tag.parse::<JavaVersion>().ok())?
     };
@@ -185,20 +194,34 @@ pub fn is_official(version: &JavaVersion, url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use javenv_core::Vendor;
+
     use super::*;
 
     #[test]
     fn recognizes_official_files() {
-        let check = |version: &str, url: &str| is_official(&version.parse().unwrap(), url);
+        let check_for = |tool, platform: &str, version: &str, url: &str| {
+            let (platform, version) = (platform.parse().unwrap(), version.parse().unwrap());
+            is_official(tool, platform, &version, url)
+        };
+        let jdk = Tool::Jdk(Vendor::Temurin);
+        let check = |version: &str, url: &str| check_for(jdk, "linux-x64", version, url);
         let base = "https://github.com/adoptium/temurin21-binaries/releases/download";
         let file = "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz";
         assert!(check(
             "21.0.13.1+2",
             &format!("{base}/jdk-21.0.13.1%2B2/{file}")
         ));
-        let old =
-            "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/a.zip";
+        let old = "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk_x64_linux_hotspot_8u514b01.tar.gz";
         assert!(check("8.0.514+1", old));
+        let good = format!("{base}/jdk-21.0.13.1%2B2/{file}");
+        for platform in Platform::all() {
+            let expected = platform.to_string() == "linux-x64";
+            let found = check_for(jdk, &platform.to_string(), "21.0.13.1+2", &good);
+            assert_eq!(found, expected, "{platform}");
+        }
+        let jre = Tool::Jre(Vendor::Temurin);
+        assert!(!check_for(jre, "linux-x64", "21.0.13.1+2", &good));
         for url in [
             // Another version under the name of this one.
             format!("{base}/jdk-21.0.2%2B13/{file}"),

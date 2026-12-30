@@ -30,6 +30,25 @@ pub enum Error {
     #[error("the downloaded archive does not contain a working {0}")]
     Incomplete(String),
 
+    #[error(
+        "{path} is a link, so writing there could change files elsewhere; \
+         remove it if you do not know where it comes from",
+        path = path.display()
+    )]
+    Link { path: PathBuf },
+
+    #[error(
+        "the installed {tool} {version} is not the file in jv.lock: it was installed from \
+         another one, or the lock was changed. If you trust the lock, run \
+         `jv {id} uninstall {version}{option}` and try again"
+    )]
+    Different {
+        tool: String,
+        id: &'static str,
+        version: String,
+        option: String,
+    },
+
     #[error("the license `{0}` has not been accepted")]
     License(String),
 

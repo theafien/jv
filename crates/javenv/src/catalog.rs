@@ -64,8 +64,9 @@ pub trait Catalog {
         req: &VersionReq<Self::Version>,
     ) -> Result<Option<(Self::Version, Files)>>;
 
-    /// Whether `version` is really published at `url`.
-    fn is_official(&self, version: &Self::Version, url: &str) -> bool;
+    /// Whether `version` is really published at `url`, for the platform with this
+    /// name or for [`LockedTool::ANY`].
+    fn is_official(&self, platform: &str, version: &Self::Version, url: &str) -> bool;
 
     /// What to do when nothing satisfies `req`.
     async fn advice(
@@ -203,11 +204,14 @@ impl Catalog for Java {
         Ok(Some((version, files.into_iter().flatten().collect())))
     }
 
-    fn is_official(&self, version: &JavaVersion, url: &str) -> bool {
+    fn is_official(&self, platform: &str, version: &JavaVersion, url: &str) -> bool {
+        let Ok(platform) = platform.parse() else {
+            return false;
+        };
         if self.is_temurin() {
-            adoptium::is_official(version, url)
+            adoptium::is_official(self.0, platform, version, url)
         } else {
-            vendors::is_official(self.0, version, url)
+            vendors::is_official(self.0, platform, version, url)
         }
     }
 
@@ -324,7 +328,10 @@ impl Catalog for BuildTool {
         }))
     }
 
-    fn is_official(&self, version: &ToolVersion, url: &str) -> bool {
+    fn is_official(&self, platform: &str, version: &ToolVersion, url: &str) -> bool {
+        if platform != LockedTool::ANY {
+            return false;
+        }
         if self.0 == Tool::Gradle {
             gradle::is_official(version, url)
         } else {

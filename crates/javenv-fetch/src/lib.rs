@@ -26,7 +26,7 @@ pub struct Artifact {
 }
 
 /// A published hash, in hexadecimal.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checksum {
     /// Only used when nothing better is published: by Google for Android, and
     /// for old versions of Maven and Groovy.

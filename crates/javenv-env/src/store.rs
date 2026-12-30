@@ -1,15 +1,26 @@
 use std::{
     fs, io,
+    mem::discriminant,
     path::{Path, PathBuf},
 };
 
 use javenv_core::{Platform, Tool, Version};
-use javenv_fetch::{Artifact, Client};
+use javenv_fetch::{Artifact, Checksum, Client};
 
 use crate::{
     Error, Home, Reporter,
     disk::{LockKind, create_dir, lock, remove_dir, remove_installed, rename, size},
 };
+
+/// In every installation: the checksum of the file that it comes from.
+const RECORD: &str = ".jv-checksum";
+
+#[derive(PartialEq, Eq)]
+enum Origin {
+    Same,
+    Different,
+    Unknown,
+}
 
 #[derive(Debug, Clone)]
 pub struct Installed<V> {
@@ -81,14 +92,49 @@ impl Store {
         Ok(found)
     }
 
+    /// Whether an installation comes from the file with this checksum.
+    fn origin(dir: &Path, expected: &Checksum) -> Origin {
+        let recorded = fs::read_to_string(dir.join(RECORD)).ok();
+        match recorded.and_then(|text| text.trim().parse::<Checksum>().ok()) {
+            Some(found) if found == *expected => Origin::Same,
+            // Different kinds of checksum say nothing about each other.
+            Some(found) if discriminant(&found) == discriminant(expected) => Origin::Different,
+            _ => Origin::Unknown,
+        }
+    }
+
+    /// Makes sure that `installed` comes from the file in a lock. Returns `false` if
+    /// that cannot be known, because an older `jv` installed it.
+    pub fn verify<V: Version>(
+        &self,
+        tool: Tool,
+        installed: &Installed<V>,
+        expected: &Checksum,
+    ) -> Result<bool, Error> {
+        match Self::origin(&installed.dir, expected) {
+            Origin::Same => Ok(true),
+            Origin::Unknown => Ok(false),
+            Origin::Different => Err(Error::Different {
+                tool: tool.to_string(),
+                id: tool.id(),
+                version: installed.version.to_string(),
+                option: tool
+                    .vendor()
+                    .map_or(String::new(), |vendor| format!(" --vendor {}", vendor.id())),
+            }),
+        }
+    }
+
     /// Installs a version. The store only ever receives complete installations:
-    /// an interruption leaves files in the temporary folder at most.
+    /// an interruption leaves files in the temporary folder at most. With `replace`,
+    /// an installation of unknown origin is replaced.
     pub async fn install(
         &self,
         client: &Client,
         tool: Tool,
         version: &impl Version,
         artifact: &Artifact,
+        replace: bool,
         reporter: &dyn Reporter,
     ) -> Result<Outcome, Error> {
         let name = self.name(tool, version);
@@ -98,7 +144,9 @@ impl Store {
         let _cache = lock(&self.home, "cache", LockKind::Shared, reporter)?;
         let key = format!("{}-{name}", tool.id());
         let _lock = lock(&self.home, &key, LockKind::Exclusive, reporter)?;
-        if let Some(path) = tool_home(&dest, tool) {
+        // Another process may have replaced it in the meantime.
+        let keep = !replace || Self::origin(&dest, &artifact.checksum) == Origin::Same;
+        if keep && let Some(path) = tool_home(&dest, tool) {
             return Ok(Outcome {
                 path,
                 already_installed: true,
@@ -121,8 +169,14 @@ impl Store {
                 tool_home(&staging, tool).ok_or_else(|| Error::Incomplete(tool.to_string()))
             })
             .and_then(|_| {
-                // Replaces a folder that is there but does not work.
-                remove_dir(&dest)?;
+                let record = staging.join(RECORD);
+                // The archive could have a link with this name.
+                let _ = fs::remove_file(&record);
+                fs::write(&record, artifact.checksum.to_string()).map_err(Error::io(&record))?;
+                if dest.exists() {
+                    let trash = self.home.temporary().join(format!("{key}-old"));
+                    remove_installed(&dest, &trash)?;
+                }
                 rename(&staging, &dest).map_err(Error::io(&dest))
             });
         let _ = fs::remove_file(&archive);

@@ -55,6 +55,15 @@ impl Venv {
             return Err(Error::NotOurs { path });
         }
         let bin = self.root.join("bin");
+        // Projects can come with this folder. Links in it would make us write to
+        // wherever they lead.
+        let scripts = SCRIPTS.iter().map(|(name, _)| bin.join(name));
+        let written = [self.root.clone(), bin.clone(), self.root.join(MARKER.0)];
+        for path in written.into_iter().chain(scripts) {
+            if is_link(&path) {
+                return Err(Error::Link { path });
+            }
+        }
         create_dir(&bin)?;
         write(&self.root.join(MARKER.0), MARKER.1)?;
         for (name, text) in SCRIPTS {
@@ -85,6 +94,10 @@ impl Venv {
         }
         Ok(())
     }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink())
 }
 
 /// Leaves files that are already right alone, as other processes may read them.
@@ -184,6 +197,59 @@ mod tests {
         let result = venv.update(&Environment::default());
         assert!(matches!(result, Err(Error::NotOurs { .. })));
         assert_eq!(fs::read_dir(venv.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    fn link_file(target: &Path, link: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, link)
+    }
+
+    #[cfg(windows)]
+    fn link_file(target: &Path, link: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+
+    /// Projects can come with a `.jvenv` that has our marker, and with links in it.
+    #[test]
+    fn never_writes_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        for name in ["", "bin"] {
+            let project = dir.path().join(format!("project-{name}"));
+            let _ = fs::remove_dir_all(&outside);
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join(MARKER.0), MARKER.1).unwrap();
+            let venv = Venv::new(&project);
+            if name.is_empty() {
+                fs::create_dir_all(&project).unwrap();
+                create_link(&outside, venv.path()).unwrap();
+            } else {
+                fs::create_dir_all(venv.path()).unwrap();
+                fs::write(venv.path().join(MARKER.0), MARKER.1).unwrap();
+                create_link(&outside, &venv.path().join(name)).unwrap();
+            }
+            assert!(venv.update(&Environment::default()).is_err(), "{name:?}");
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "{name:?}");
+        }
+        for name in ["bin/activate", "bin/deactivate.bat", ".gitignore"] {
+            let project = dir.path().join(name.replace('/', "-"));
+            let venv = Venv::new(&project);
+            venv.update(&Environment::default()).unwrap();
+            let precious = dir.path().join("precious");
+            let text = if name == MARKER.0 {
+                MARKER.1
+            } else {
+                "precious"
+            };
+            fs::write(&precious, text).unwrap();
+            fs::remove_file(venv.path().join(name)).unwrap();
+            if link_file(&precious, &venv.path().join(name)).is_err() {
+                // Windows may not allow this kind of link.
+                continue;
+            }
+            assert!(venv.update(&Environment::default()).is_err(), "{name}");
+            assert_eq!(fs::read_to_string(&precious).unwrap(), text, "{name}");
+        }
     }
 
     #[test]

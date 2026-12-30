@@ -32,6 +32,7 @@ enum Source {
     Foojay {
         id: String,
         tool: Tool,
+        platform: Platform,
     },
 }
 
@@ -91,7 +92,7 @@ async fn foojay(
     // Zulu can have several builds of a version; the last one replaces the others.
     let mut newest = BTreeMap::new();
     for package in found.into_iter().flat_map(|found| found.result) {
-        let Some((version, build)) = parse_name(tool, &package.filename) else {
+        let Some((version, build)) = parse_name(tool, platform, &package.filename) else {
             continue;
         };
         let candidate = (build, package.id);
@@ -102,7 +103,7 @@ async fn foojay(
     }
     let release = |(version, (_, id))| Release {
         version,
-        source: Source::Foojay { id, tool },
+        source: Source::Foojay { id, tool, platform },
     };
     Ok(newest.into_iter().map(release).collect())
 }
@@ -143,7 +144,7 @@ async fn corretto(client: &Client, tool: Tool, platform: Platform) -> Result<Vec
         let file = IndexFile::deserialize(formats.get(archive)?).ok()?;
         let url = format!("{CORRETTO_URL}{}", file.resource);
         let file_name = url.rsplit('/').next()?.to_owned();
-        let (version, _) = parse_name(tool, &file_name)?;
+        let (version, _) = parse_name(tool, platform, &file_name)?;
         let artifact = Artifact {
             checksum: format!("sha256:{}", file.checksum_sha256).parse().ok()?,
             url,
@@ -160,9 +161,9 @@ async fn corretto(client: &Client, tool: Tool, platform: Platform) -> Result<Vec
 
 impl Release {
     pub async fn artifact(&self, client: &Client) -> Result<Artifact, Error> {
-        let (id, tool) = match &self.source {
+        let (id, tool, platform) = match &self.source {
             Source::Known(artifact) => return Ok(artifact.clone()),
-            Source::Foojay { id, tool } => (id, *tool),
+            Source::Foojay { id, tool, platform } => (id, *tool, *platform),
         };
         let page = format!("{FOOJAY_URL}/ids/{id}");
         let found: Option<Foojay<Details>> = client.json(&page).await?;
@@ -172,7 +173,7 @@ impl Release {
             reason: "the package is missing".into(),
         })?;
         let url = details.direct_download_uri;
-        if !is_official(tool, &self.version, &url) {
+        if !is_official(tool, platform, &self.version, &url) {
             return Err(Error::Response {
                 url: page,
                 reason: format!("{url} is not where {tool} {} is published", self.version),
@@ -203,21 +204,39 @@ impl Release {
 }
 
 /// Reads the version of `tool` from the name of a file, and the number that the
-/// vendor gives to the build, if there is one. `None` for other kinds of files,
-/// such as those with JavaFX or CRaC.
-fn parse_name(tool: Tool, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
+/// vendor gives to the build, if there is one. `None` for files for another platform
+/// and for other kinds of files, such as those with JavaFX or CRaC.
+fn parse_name(tool: Tool, platform: Platform, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
     let kind = tool.id();
     let numbers = |text: &str| -> Option<Vec<u32>> {
         text.split('.').map(|part| part.parse().ok()).collect()
     };
     let version = |text: &str| text.parse::<JavaVersion>().ok();
+    // What follows the version has to start with one of these.
+    let fits = |rest: &str, names: &[&str], end: &str| {
+        let mut names = names.iter().filter_map(|name| rest.strip_prefix(name));
+        names.any(|rest| rest.starts_with(end))
+    };
+    let arch = arch(platform);
+    let musl = platform.os == Os::Linux(Libc::Musl);
     let (version, build) = match tool.vendor()? {
         Vendor::Temurin => return None,
         // zulu21.54.201-ca-jdk21.0.13.1-win_x64.zip
         Vendor::Zulu => {
             let (build, rest) = name.strip_prefix("zulu")?.split_once('-')?;
             let rest = rest.strip_prefix("ca-")?.strip_prefix(kind)?;
-            (version(rest.split_once('-')?.0)?, numbers(build)?)
+            let (text, rest) = rest.split_once('-')?;
+            let names: &[_] = match platform.os {
+                Os::Windows => &["win_"],
+                // Both are used.
+                Os::Macos => &["macosx_", "macos_"],
+                Os::Linux(Libc::Gnu) => &["linux_"],
+                Os::Linux(Libc::Musl) => &["linux_musl_"],
+            };
+            if !fits(rest, names, &format!("{arch}.")) {
+                return None;
+            }
+            (version(text)?, numbers(build)?)
         }
         // amazon-corretto-21.0.13.1.2-windows-x64-jdk.zip and, for Java 8,
         // amazon-corretto-8.514.01.1-windows-x64-jdk.zip
@@ -227,7 +246,17 @@ fn parse_name(tool: Tool, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
             if is_jre != matches!(tool, Tool::Jre(_)) {
                 return None;
             }
-            let mut numbers = numbers(rest.split_once('-')?.0)?;
+            let (text, rest) = rest.split_once('-')?;
+            let name = match platform.os {
+                Os::Windows => "windows-",
+                Os::Macos => "macosx-",
+                Os::Linux(Libc::Gnu) => "linux-",
+                Os::Linux(Libc::Musl) => "alpine-linux-",
+            };
+            if !fits(rest, &[name], arch) {
+                return None;
+            }
+            let mut numbers = numbers(text)?;
             if numbers[0] == 8 {
                 numbers.insert(1, 0);
             }
@@ -238,11 +267,18 @@ fn parse_name(tool: Tool, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
         Vendor::Liberica => {
             let rest = name.strip_prefix("bellsoft-")?.strip_prefix(kind)?;
             let (text, rest) = rest.split_once('-')?;
-            // The system and the processor; anything else marks another kind of file.
-            let parts: Vec<_> = rest.split('-').collect();
-            if !matches!(parts[..], [_, _])
-                && !matches!(parts[..], [_, _, last] if last.starts_with("musl."))
-            {
+            let os = match platform.os {
+                Os::Windows => "windows-",
+                Os::Macos => "macos-",
+                Os::Linux(_) => "linux-",
+            };
+            // Anything after these marks another kind of file.
+            let arch = match platform.arch {
+                Arch::X64 if !musl => "amd64",
+                _ => arch,
+            };
+            let end = if musl { "-musl." } else { "." };
+            if !fits(rest, &[os], &format!("{arch}{end}")) {
                 return None;
             }
             let version = match text.split_once('+') {
@@ -257,11 +293,17 @@ fn parse_name(tool: Tool, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
         // graalvm-community-jdk-25i6-25.0.5.1_windows-x64_bin.zip
         Vendor::GraalVm => {
             let rest = name.strip_prefix("graalvm-community-")?;
-            let text = rest
-                .strip_prefix(kind)?
-                .strip_prefix('-')?
-                .split_once('_')?
-                .0;
+            let rest = rest.strip_prefix(kind)?.strip_prefix('-')?;
+            let (text, rest) = rest.split_once('_')?;
+            let os = match platform.os {
+                Os::Windows => "windows-",
+                Os::Macos => "macos-",
+                Os::Linux(Libc::Gnu) => "linux-",
+                Os::Linux(Libc::Musl) => return None,
+            };
+            if !fits(rest, &[os], &format!("{arch}_")) {
+                return None;
+            }
             (version(text.rsplit('-').next()?)?, Vec::new())
         }
     };
@@ -269,7 +311,7 @@ fn parse_name(tool: Tool, name: &str) -> Option<(JavaVersion, Vec<u32>)> {
 }
 
 /// Whether `url` is where the vendor publishes `version` of `tool`.
-pub fn is_official(tool: Tool, version: &JavaVersion, url: &str) -> bool {
+pub fn is_official(tool: Tool, platform: Platform, version: &JavaVersion, url: &str) -> bool {
     let github = |project: &str| format!("https://github.com/{project}/releases/download/");
     let (base, folders) = match tool.vendor() {
         Some(Vendor::Zulu) => (format!("{AZUL_URL}/zulu/bin/"), 0),
@@ -288,7 +330,7 @@ pub fn is_official(tool: Tool, version: &JavaVersion, url: &str) -> bool {
     };
     parts.len() == folders + 1
         && parts.iter().all(is_safe)
-        && parse_name(tool, parts[folders]).is_some_and(|(found, _)| found == *version)
+        && parse_name(tool, platform, parts[folders]).is_some_and(|(found, _)| found == *version)
 }
 
 #[cfg(test)]
@@ -301,7 +343,10 @@ mod tests {
         } else {
             Tool::Jdk(vendor)
         };
-        parse_name(tool, name).map(|(version, _)| version.to_string())
+        // The platform that the name mentions.
+        let platform =
+            Platform::all().find(|platform| parse_name(tool, *platform, name).is_some())?;
+        parse_name(tool, platform, name).map(|(version, _)| version.to_string())
     }
 
     #[test]
@@ -371,13 +416,75 @@ mod tests {
             assert_eq!(read(vendor, name), None, "{name}");
         }
         let jre = Tool::Jre(Vendor::Corretto);
-        assert!(parse_name(jre, "amazon-corretto-21.0.13.1.2-linux-x64.tar.gz").is_none());
+        let linux = "linux-x64".parse().unwrap();
+        assert!(parse_name(jre, linux, "amazon-corretto-21.0.13.1.2-linux-x64.tar.gz").is_none());
+    }
+
+    /// Every name belongs to one platform, as published.
+    #[test]
+    fn tells_platforms_apart() {
+        use Vendor::{Corretto, GraalVm, Liberica, Zulu};
+        for (vendor, start, ends) in [
+            (
+                Zulu,
+                "zulu21.54.201-ca-jdk21.0.13.1-",
+                [
+                    ("windows-x64", "win_x64.zip"),
+                    ("macos-aarch64", "macosx_aarch64.tar.gz"),
+                    ("macos-aarch64", "macos_aarch64.tar.gz"),
+                    ("linux-x64", "linux_x64.tar.gz"),
+                    ("linux-x64-musl", "linux_musl_x64.tar.gz"),
+                ],
+            ),
+            (
+                Corretto,
+                "amazon-corretto-21.0.13.1.2-",
+                [
+                    ("windows-x64", "windows-x64-jdk.zip"),
+                    ("macos-aarch64", "macosx-aarch64.tar.gz"),
+                    ("linux-aarch64", "linux-aarch64.tar.gz"),
+                    ("linux-x64", "linux-x64.tar.gz"),
+                    ("linux-x64-musl", "alpine-linux-x64.tar.gz"),
+                ],
+            ),
+            (
+                Liberica,
+                "bellsoft-jdk21.0.13.1+5-",
+                [
+                    ("windows-x64", "windows-amd64.zip"),
+                    ("macos-aarch64", "macos-aarch64.tar.gz"),
+                    ("linux-x64", "linux-amd64.tar.gz"),
+                    ("linux-x64-musl", "linux-x64-musl.tar.gz"),
+                    ("linux-aarch64-musl", "linux-aarch64-musl.tar.gz"),
+                ],
+            ),
+            (
+                GraalVm,
+                "graalvm-community-jdk-21.0.2_",
+                [
+                    ("windows-x64", "windows-x64_bin.zip"),
+                    ("macos-x64", "macos-x64_bin.tar.gz"),
+                    ("macos-aarch64", "macos-aarch64_bin.tar.gz"),
+                    ("linux-x64", "linux-x64_bin.tar.gz"),
+                    ("linux-aarch64", "linux-aarch64_bin.tar.gz"),
+                ],
+            ),
+        ] {
+            for (expected, end) in ends {
+                let name = format!("{start}{end}");
+                let found = Platform::all()
+                    .filter(|platform| parse_name(Tool::Jdk(vendor), *platform, &name).is_some());
+                let found: Vec<_> = found.map(|platform| platform.to_string()).collect();
+                assert_eq!(found, [expected], "{name}");
+            }
+        }
     }
 
     #[test]
     fn recognizes_official_files() {
         let check = |vendor, version: &str, url: &str| {
-            is_official(Tool::Jdk(vendor), &version.parse().unwrap(), url)
+            let platform = "windows-x64".parse().unwrap();
+            is_official(Tool::Jdk(vendor), platform, &version.parse().unwrap(), url)
         };
         let zulu = "zulu21.54.201-ca-jdk21.0.13.1-win_x64.zip";
         let good = format!("https://cdn.azul.com/zulu/bin/{zulu}");

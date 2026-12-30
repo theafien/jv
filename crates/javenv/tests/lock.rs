@@ -103,7 +103,7 @@ impl Fixture {
                 ResponseTemplate::new(200).set_body_json(serde_json::json!([{
                     "release_name": format!("jdk-{java}"),
                     "binaries": [{"package": {
-                        "link": format!("{url}/{tag}/jdk_{arch}_{os}.zip"),
+                        "link": format!("{url}/{tag}/OpenJDK21U-jdk_{arch}_{os}_hotspot_21.0.13_9.zip"),
                         "name": "jdk.zip",
                         "checksum": hash,
                     }}],
@@ -370,4 +370,70 @@ async fn uses_the_configured_proxy() {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{:?}", texts(&output));
     assert_eq!(jv.installed("maven"), ["3.9.15"]);
+}
+
+/// The part of the lock for the JDK of one platform.
+fn entry<'a>(lock: &'a str, platform: &str) -> &'a str {
+    let start = lock.find(&format!("[tool.files.{platform}]\n")).unwrap();
+    let rest = &lock[start..];
+    let rest = &rest[rest.find('\n').unwrap() + 1..];
+    &rest[..rest.find("\n\n").unwrap()]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_files_for_another_platform_or_kind() {
+    let jv = Fixture::new().await;
+    jv.ok(&["lock"]);
+    let good = jv.lock();
+    let platform = Platform::current().unwrap().to_string();
+    let other = if platform.starts_with("macos") {
+        "linux-x64"
+    } else {
+        "macos-x64"
+    };
+    let ours = entry(&good, &platform);
+    let jre = ours.replace("-jdk_", "-jre_");
+    for wrong in [entry(&good, other), &jre] {
+        jv.file("jv.lock", &good.replace(ours, wrong));
+        let stderr = jv.fails(&["sync", "--locked"]);
+        assert!(stderr.contains("unexpected address"), "{stderr}");
+        assert_eq!(jv.installed("jdk"), [""; 0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn installed_versions_must_be_those_of_the_lock() {
+    let jv = Fixture::new().await;
+    jv.ok(&["sync"]);
+    let good = jv.lock();
+    let count = async || jv.server.received_requests().await.unwrap().len();
+    let before = count().await;
+    jv.ok(&["sync", "--locked"]);
+    assert_eq!(
+        count().await,
+        before,
+        "what is known to be right is not downloaded again"
+    );
+
+    // The same version, but not the same file.
+    let hash = hex(&Sha256::digest(jdk()));
+    jv.file("jv.lock", &good.replace(&hash, &"0".repeat(64)));
+    for command in [&["sync", "--locked"][..], &["run", "java"]] {
+        let stderr = jv.fails(command);
+        assert!(stderr.contains("is not the file in jv.lock"), "{stderr}");
+        assert!(stderr.contains("jv jdk uninstall"), "{stderr}");
+    }
+
+    // Older versions of jv did not record what they installed.
+    jv.file("jv.lock", &good);
+    let store = jv.dir.path().join("home/store/jdk");
+    let home = fs::read_dir(store).unwrap().next().unwrap().unwrap().path();
+    let _ = fs::remove_file(home.join(".jv-checksum"));
+    fs::write(home.join("bin/unknown"), "").unwrap();
+    jv.ok(&["sync", "--locked"]);
+    assert!(
+        !home.join("bin/unknown").exists(),
+        "it was not installed again"
+    );
+    assert!(count().await > before);
 }

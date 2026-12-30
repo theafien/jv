@@ -301,7 +301,8 @@ async fn updates_itself_and_its_shims_while_running() {
             .env("NO_PROXY", "127.0.0.1")
             .output()
             .unwrap();
-        (output.status.success(), text(&output.stderr))
+        let stderr = format!("{}\n{}", output.status, text(&output.stderr));
+        (output.status.success(), stderr)
     };
     // Some antivirus programs keep new programs from the network at first.
     let update = |program: &Path| {
@@ -309,9 +310,11 @@ async fn updates_itself_and_its_shims_while_running() {
         let mut results = attempts.skip_while(|(_, stderr)| stderr.contains("could not download"));
         results.next().expect("the server cannot be reached")
     };
-    assert!(update(&program).1.contains("there is no release"));
+    let (_, stderr) = update(&program);
+    assert!(stderr.contains("there is no release"), "{stderr}");
     publish(&server, "0.0.1", b"old", None).await;
-    assert!(update(&program).1.contains("is the newest version"));
+    let (_, stderr) = update(&program);
+    assert!(stderr.contains("is the newest version"), "{stderr}");
     publish(&server, "9.9.9", b"new", Some(&"0".repeat(64))).await;
     let (success, stderr) = update(&program);
     assert!(
