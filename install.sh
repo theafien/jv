@@ -1,10 +1,16 @@
 #!/bin/sh
 # Installs jv for the current user on Linux:
 #   curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
+# Set JV_VERSION, such as 0.1.0, to install that version instead of the newest.
 set -eu
 
 main() {
     releases="${JV_RELEASES_URL:-https://github.com/theafien/jv/releases}"
+    if [ -n "${JV_VERSION:-}" ]; then
+        sums="$releases/download/v${JV_VERSION#v}/SHA256SUMS"
+    else
+        sums="$releases/latest/download/SHA256SUMS"
+    fi
 
     case "$(uname -s)" in
         Linux) os=linux ;;
@@ -19,8 +25,8 @@ main() {
 
     dir="$(mktemp -d)"
     trap 'rm -rf "$dir"' EXIT
-    download "$releases/latest/download/SHA256SUMS" "$dir/sums" ||
-        fail "could not find a release of jv"
+    download "$sums" "$dir/sums" ||
+        fail "could not find the release ${JV_VERSION:-of jv}"
     line="$(grep -E "[ *]jv-[^ ]*-$os-$arch\.tar\.gz\$" "$dir/sums")" ||
         fail "there is no release for $os-$arch; build it with: cargo install --locked --git https://github.com/theafien/jv javenv"
     expected="${line%% *}"
@@ -44,9 +50,9 @@ main() {
 
 download() {
     if command -v curl >/dev/null; then
-        curl -fsSL -o "$2" "$1"
+        curl -fsSL --retry 3 -o "$2" "$1"
     else
-        wget -qO "$2" "$1"
+        wget -q --tries=4 -O "$2" "$1"
     fi
 }
 

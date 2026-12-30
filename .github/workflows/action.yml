@@ -1,0 +1,54 @@
+# Uses the action of this repository like another project would.
+name: Action
+
+on:
+  push:
+    branches: [main]
+    paths: [action.yml, action/**, install.sh, install.ps1, e2e/**, .github/workflows/action.yml]
+  pull_request:
+    paths: [action.yml, action/**, install.sh, install.ps1, .github/workflows/action.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  project:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          working-directory: e2e
+      # Without jv in between, as in projects that already have these commands.
+      - name: Use the versions in bash
+        shell: bash
+        working-directory: e2e
+        run: |
+          java -version 2>&1 | grep -F 21.0.13.1
+          "$JAVA_HOME/bin/java" -version 2>&1 | grep -F 21.0.13.1
+          mvn -B -ntp verify
+          java -cp target/classes App
+          git diff --exit-code
+      - name: Use the versions in PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ((java -version 2>&1 | Out-String) -notmatch '21\.0\.13\.1') { throw 'wrong Java' }
+          if ((mvn -version | Out-String) -notmatch '3\.9\.16') { throw 'wrong Maven' }
+
+  only-jv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          version: 0.1.0
+          sync: false
+      - run: jv --version | grep -Fx 'jv 0.1.0'

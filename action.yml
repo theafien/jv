@@ -1,0 +1,51 @@
+name: Set up jv
+description: Install the Java, Maven, Gradle and Groovy that a project chooses in jv.toml
+author: The jv contributors
+branding:
+  icon: coffee
+  color: orange
+
+inputs:
+  version:
+    description: The version of jv, such as 0.1.0. The newest one by default.
+    default: ""
+  working-directory:
+    description: The folder with jv.toml.
+    default: "."
+  sync:
+    description: Whether to install the versions of the project and put them in PATH.
+    default: "true"
+  cache:
+    description: Whether to keep installed versions between runs. Needs a jv.lock.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # The same for every job of a runner, and not in the folder of the project.
+    - shell: bash
+      run: echo "JV_HOME=$RUNNER_TOOL_CACHE/jv" >> "$GITHUB_ENV"
+
+    - if: runner.os != 'Windows'
+      shell: sh
+      run: sh "$GITHUB_ACTION_PATH/install.sh"
+      env:
+        JV_VERSION: ${{ inputs.version }}
+
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: '& "$env:GITHUB_ACTION_PATH\install.ps1"'
+      env:
+        JV_VERSION: ${{ inputs.version }}
+
+    - if: inputs.sync == 'true' && inputs.cache == 'true' && hashFiles(format('{0}/jv.lock', inputs.working-directory)) != ''
+      uses: actions/cache@v6
+      with:
+        path: ${{ env.JV_HOME }}/store
+        key: jv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/jv.lock', inputs.working-directory)) }}
+
+    - shell: bash
+      run: bash "$GITHUB_ACTION_PATH/action/setup.sh"
+      env:
+        INPUT_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_SYNC: ${{ inputs.sync }}

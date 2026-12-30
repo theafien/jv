@@ -133,6 +133,19 @@ jv --locked mvn verify
 
 As versões travadas só mudam quando você muda o projeto ou roda `jv lock --upgrade`. Endereços que não sejam os oficiais de cada versão são recusados, para que um projeto não possa trocar uma ferramenta por outro arquivo.
 
+## GitHub Actions
+
+Isto instala o que está no `jv.lock` e coloca no `PATH`, para todas as etapas seguintes:
+
+```yaml
+steps:
+  - uses: actions/checkout@v7
+  - uses: theafien/jv@v0
+  - run: mvn verify
+```
+
+As versões instaladas ficam em cache até o `jv.lock` mudar. Há opções para a versão do `jv` (`version`), a pasta do projeto (`working-directory`) e para instalar só o `jv` (`sync: false`). Funciona no Windows e no Linux.
+
 ## Editores e terminais
 
 `jv sync` e `jv venv` criam a pasta `.jvenv`, que o Git já ignora. Configure o JDK do seu editor como `.jvenv/java`: o caminho continua o mesmo quando a versão muda.

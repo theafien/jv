@@ -133,6 +133,19 @@ jv --locked mvn verify
 
 Locked versions only change when you change the project or run `jv lock --upgrade`. Addresses that are not the official ones for a version are refused, so a project cannot replace a tool with another file.
 
+## GitHub Actions
+
+This installs what is in `jv.lock` and puts it in `PATH`, for all later steps:
+
+```yaml
+steps:
+  - uses: actions/checkout@v7
+  - uses: theafien/jv@v0
+  - run: mvn verify
+```
+
+Installed versions are cached until `jv.lock` changes. There are options for the version of `jv` (`version`), the folder of the project (`working-directory`), and to only install `jv` (`sync: false`). It works on Windows and Linux.
+
 ## Editors and terminals
 
 `jv sync` and `jv venv` create `.jvenv`, which ignores itself in Git. Set the JDK of your editor to `.jvenv/java`: the path stays the same when the version changes.

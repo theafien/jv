@@ -6,7 +6,8 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    # Not `v0`, which only leads to the newest version of the action.
+    tags: ["v*.*.*"]
   workflow_dispatch:
 
 permissions:
