@@ -12,7 +12,7 @@ $ jv mvn verify
 Isso funciona em uma máquina sem Java. Nada é instalado no sistema, e não é preciso ser administrador.
 
 > [!NOTE]
-> O `jv` está em fase inicial. Ainda não há versões publicadas, e os comandos e formatos de arquivo podem mudar.
+> O `jv` está em fase inicial: os comandos e formatos de arquivo ainda podem mudar.
 
 ## Recursos
 
@@ -28,13 +28,31 @@ O `jv` não substitui o Maven nem o Gradle. Eles continuam compilando o projeto 
 
 ## Instalação
 
-Ainda não há uma versão publicada. Por enquanto, o `jv` é compilado a partir do código-fonte, com [Rust](https://rustup.rs) e um compilador C:
+No Windows, pelo PowerShell:
+
+```powershell
+irm https://github.com/theafien/jv/releases/latest/download/install.ps1 | iex
+```
+
+No Linux:
+
+```sh
+curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
+```
+
+Os dois conferem o download, copiam o `jv` para uma pasta própria e não precisam de administrador. No Windows, essa pasta entra no seu `PATH`; no Linux, o instalador mostra a linha que você deve adicionar. O `jv self update` instala versões mais novas.
+
+Ainda não há programas prontos para macOS. Nele, compile o `jv` a partir do código-fonte, com [Rust](https://rustup.rs) e um compilador C:
 
 ```sh
 cargo install --locked --git https://github.com/theafien/jv javenv
 ```
 
-O pacote se chama `javenv`, e o comando é `jv`.
+Também dá para baixar as [versões publicadas](https://github.com/theafien/jv/releases) à mão. Com a [CLI do GitHub](https://cli.github.com), confira se um arquivo foi gerado por este repositório:
+
+```sh
+gh attestation verify <arquivo> --repo theafien/jv
+```
 
 ## Primeiros passos
 

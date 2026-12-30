@@ -1,0 +1,52 @@
+# Installs the published release in the way the README says, whenever there is a
+# new one, and every week because the files are downloaded from elsewhere.
+name: Installers
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - run: curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
+      - run: echo "$HOME/.local/share/jv/bin" >> "$GITHUB_PATH"
+      - run: |
+          jv self update
+          jv shims enable
+          # The machines already have Temurin, which would prove nothing.
+          jv use jdk@21 --vendor zulu
+          java -version 2>&1 | grep -F Zulu
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        # The one that comes with Windows, as it is the least capable.
+        shell: powershell
+    steps:
+      - run: irm https://github.com/theafien/jv/releases/latest/download/install.ps1 | iex
+      - run: Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\jv\bin" -Encoding utf8
+      - run: |
+          jv self update
+          jv doctor
+          if (-not ([Environment]::GetEnvironmentVariable('Path', 'User') -like "*\jv\bin*")) {
+            throw 'jv is not in the PATH of the user'
+          }

@@ -12,7 +12,7 @@ $ jv mvn verify
 This works on a machine without Java. Nothing is installed system-wide, and no administrator rights are needed.
 
 > [!NOTE]
-> `jv` is at an early stage. There are no published releases yet, and commands and file formats may still change.
+> `jv` is at an early stage: commands and file formats may still change.
 
 ## Features
 
@@ -28,13 +28,31 @@ This works on a machine without Java. Nothing is installed system-wide, and no a
 
 ## Installation
 
-There is no published release yet, so for now `jv` is built from source, with [Rust](https://rustup.rs) and a C compiler:
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/theafien/jv/releases/latest/download/install.ps1 | iex
+```
+
+On Linux:
+
+```sh
+curl -fsSL https://github.com/theafien/jv/releases/latest/download/install.sh | sh
+```
+
+Both check the download, copy `jv` to its own folder and need no administrator rights. On Windows that folder is added to your `PATH`; on Linux you get the line to add. `jv self update` installs newer versions.
+
+There are no ready-made programs for macOS yet. There, build `jv` from source, with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
 cargo install --locked --git https://github.com/theafien/jv javenv
 ```
 
-The package is called `javenv` and the command is `jv`.
+The [releases](https://github.com/theafien/jv/releases) can also be downloaded by hand. With the [GitHub CLI](https://cli.github.com), check that a file was built by this repository:
+
+```sh
+gh attestation verify <file> --repo theafien/jv
+```
 
 ## Getting started
 
