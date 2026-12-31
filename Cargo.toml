@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 repository = "https://github.com/theafien/jv"
 license = "MIT OR Apache-2.0"
@@ -11,9 +11,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-javenv-core = { path = "crates/javenv-core", version = "0.1.0" }
-javenv-env = { path = "crates/javenv-env", version = "0.1.0" }
-javenv-fetch = { path = "crates/javenv-fetch", version = "0.1.0" }
+javenv-core = { path = "crates/javenv-core", version = "0.1.1" }
+javenv-env = { path = "crates/javenv-env", version = "0.1.1" }
+javenv-fetch = { path = "crates/javenv-fetch", version = "0.1.1" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
